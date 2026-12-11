@@ -28,6 +28,6 @@ fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
 fs.writeFileSync(path.join(root, 'dist', 'playcaller.html'), html);
 // headless bundle for tests (no DOM, no three.js)
 const simFiles = ['core', 'league', 'engine'].flatMap(list);
-const sim = '"use strict";\n' + simFiles.map(read).join('\n') + '\nmodule.exports = { PHYS: typeof PHYS !== "undefined" ? PHYS : null, LG: typeof LG !== "undefined" ? LG : null, FB: typeof FB !== "undefined" ? FB : null, U: typeof U !== "undefined" ? U : null };\n';
+const sim = '"use strict";\n' + simFiles.map(read).join('\n') + '\nmodule.exports = { PHYS: typeof PHYS !== "undefined" ? PHYS : null, LG: typeof LG !== "undefined" ? LG : null, FB: typeof FB !== "undefined" ? FB : null, U: typeof U !== "undefined" ? U : null, RULES: typeof RULES !== "undefined" ? RULES : null };\n';
 fs.writeFileSync(path.join(root, 'dist', 'sim.cjs'), sim);
 console.log(`built dist/playcaller.html  ${(html.length / 1024).toFixed(0)} KB  (${files.length} source files)`);

@@ -72,7 +72,7 @@ function fastGame(g, opt) {
   // travel (15_geo.js): geoTravelEdge is in the old sim's units (home field 1.5), this sim's home field is 0.8
   const trv = tid => (typeof geoTravelEdge === 'function' ? (() => { try { return geoTravelEdge(g, tid) * 0.53; } catch (e) { return 0; } })() : 0);
   const E = { [H.id]: fsimEdge(U[H.id], U[A.id], N, homeB * 0.5 + ub(H) + trv(H.id)), [A.id]: fsimEdge(U[A.id], U[H.id], N, -homeB * 0.5 + ub(A) + trv(A.id)) };
-  const S = { q: 1, qlen, clock: qlen, RUN: clamp(qlen * 0.035, 3, 22), WARN: Math.min(120, qlen * 0.25), warned: {}, to: { [H.id]: 3, [A.id]: 3 }, score: { [H.id]: 0, [A.id]: 0 },
+  const TT = RULES.timing(qlen), S = { q: 1, qlen, clock: qlen, tim: TT, RUN: TT.RUN, WARN: TT.WARN, warned: {}, ot: null, untimed: false, to: { [H.id]: 3, [A.id]: 3 }, score: { [H.id]: 0, [A.id]: 0 },
     poss: H.id, yl: 25, down: 1, togo: 10, runoff: 0, toChecked: false, pat: null, kickNext: null, freeKick: false, over: false, recvFirst: R() < 0.5 ? H.id : A.id, wasRunning: false };
   const st = {}; let buf = null;      // a snap's credits wait in buf until the play stands (a flag can wipe it out)
   const add = (pid, k, v) => { if (pid == null) return; const B = buf ? buf.st : st, s = B[pid] || (B[pid] = {}); s[k] = (s[k] || 0) + (v == null ? 1 : v); };
@@ -85,32 +85,41 @@ function fastGame(g, opt) {
   const tick = sec => { const s = Math.max(0, Math.min(S.clock, sec)); S.clock -= s; if (drive) TS[side(drive.tid)].top += s; };
   const openDrive = () => { drive = { tid: S.poss, q: Math.min(S.q, 5), clk: Math.round(S.clock), yl0: Math.round(S.yl), plays: 0, yds: 0, res: '', txt: '' }; TS[side(S.poss)].drives++; };
   const closeDrive = (res, txt) => { if (!drive) return; drive.res = res; if (txt) drive.txt = txt; DR.push(drive); drive = null; };
-  const setPoss = (tid, yl, why) => { if (drive) closeDrive(why || 'Turnover'); S.poss = tid; S.yl = clamp(yl, 1, 99); S.down = 1; S.togo = Math.min(10, 100 - S.yl); openDrive(); };
+  const setPoss = (tid, yl, why) => { if (drive) closeDrive(why || 'Turnover'); if (S.ot && RULES.otPoss(S.ot, tid, S.score) === 'over') { S.over = true; return; } S.poss = tid; S.yl = clamp(yl, 1, 99); S.down = 1; S.togo = Math.min(10, 100 - S.yl); openDrive(); };
   const scoreIt = (tid, pts, why, td, txt) => {
     S.score[tid] += pts; TS[side(tid)].pts += pts; LS[side(tid)][Math.min(S.q, 5) - 1] = (LS[side(tid)][Math.min(S.q, 5) - 1] || 0) + pts;
-    if (S.q >= 5) { if (td) TS[side(tid)].tds++; S.over = true; closeDrive(why, txt); return; }
-    if (td) { TS[side(tid)].tds++; closeDrive(why, txt); S.pat = { tid }; S.kickNext = tid; return; }
+    if (td) TS[side(tid)].tds++;
+    if (S.ot && RULES.otScore(S.ot, tid, td ? 'td' : 'fg', S.score) === 'over') { S.over = true; closeDrive(why, txt); return; }      // overtime (Rule 16)
+    if (td) { closeDrive(why, txt); S.kickNext = tid; if (!S.ot && S.q === 4 && S.clock <= 0 && !RULES.tryMatters(S.score[tid] - S.score[opp(tid)])) return; S.pat = { tid }; return; }      // 4-8-2-c
     S.kickNext = tid;
   };
-  const late = () => (S.q === 2 && S.clock <= S.WARN) || (S.q >= 4 && S.clock <= S.qlen / 3);
+  // a safety: two points, the team scored upon free-kicks from its 20 (11-5-2)
+  const safety = (tid, on) => { S.score[tid] += 2; TS[side(tid)].pts += 2; LS[side(tid)][Math.min(S.q, 5) - 1] += 2; closeDrive('Safety', `${tm(tid).abbr} safety`);
+    if (S.ot && RULES.otScore(S.ot, tid, 'safety', S.score) === 'over') { S.over = true; return; } S.kickNext = on; S.freeKick = true; };
+  const late = () => RULES.lateClock(S.q, S.clock, S.tim, po);      // the clock waits for the snap (4-3-2)
   // ---- special teams (the match's non-visual paths: doKickoff, punt, fieldGoal, kickXP)
   const kickoff = (kicker, free) => {
-    const recv = opp(kicker), KU = U[kicker], k = P(KU.k), kp = k ? k.a.kpw : 70, kac = k ? k.a.kac : 65, from = free ? 20 : 35; S.freeKick = false;
+    const recv = opp(kicker), KU = U[kicker], k = P(KU.k), kp = k ? k.a.kpw : 70, kac = k ? k.a.kac : 65, from = free ? RULES.KO.safety : RULES.KO.from, disc = clamp(1 + (70 - kac) * 0.015, 0.55, 1.45); S.freeKick = false;
     if (k) add(k.id, 'ko', 1);
     const sd = S.score[kicker] - S.score[recv], late4 = S.q >= 4 ? S.clock / S.qlen : 9, lateH = (S.q === 2 || S.q >= 4) && S.clock < S.qlen * 0.15;
-    let kind = 'deep'; if (!free) { if (sd < 0 && sd >= -16 && late4 < (sd >= -8 ? 0.28 : 0.5)) kind = 'onside'; else if (sd < 0 && S.q >= 3 && R() < 0.006) kind = 'onside'; else if (lateH && sd >= 0 && R() < 0.45) kind = 'squib'; }
-    if (kind === 'deep' && R() < 0.006 * clamp(1 + (70 - kac) * 0.015, 0.55, 1.45)) { TS[side(kicker)].pen++; TS[side(kicker)].peny += 5; return setPoss(recv, 40, 'kick'); }
-    if (kind === 'onside') { const exp = (S.q >= 4 && sd < 0 && S.clock < S.qlen * 0.55), got = R() < clamp((exp ? 0.11 : 0.52) + (kac - 70) / 600, 0.04, 0.65), spot = from + Math.round(10 + R() * 3); tick(3); return got ? setPoss(kicker, spot, 'Onside') : setPoss(recv, 100 - spot, 'kick'); }
+    let kind = 'deep'; if (!free) { if (sd < 0 && sd >= -16 && late4 < (sd >= -8 ? 0.28 : 0.5)) kind = 'onside'; else if (lateH && sd >= 0 && R() < 0.45) kind = 'squib'; }
+    // out of bounds (6-2-4): the receivers' ball 25 yards from the kick (30 on a safety kick)
+    if (kind === 'deep' && R() < 0.006 * disc) { TS[side(kicker)].pen++; return setPoss(recv, RULES.koShort(from, free, null), 'kick'); }
+    // onside kicks are declared (6-1-6): the hands team is always ready
+    if (kind === 'onside') { const got = R() < clamp(0.11 + (kac - 70) / 600, 0.04, 0.65), spot = from + Math.round(10 + R() * 3); tick(3); return got ? setPoss(kicker, spot, 'Onside') : setPoss(recv, 100 - spot, 'kick'); }
     if (kind === 'squib') { const ret = clamp(Math.round(30 + gauss() * 5), 15, 48); tick(5); return R() < 0.015 ? setPoss(kicker, 100 - ret, 'kick') : setPoss(recv, ret, 'kick'); }
-    const tb = !free && R() < clamp(0.38 + (kp - 60) * 0.012, 0.15, 0.88);
-    if (tb) return setPoss(recv, 25, 'kick');
-    tick(5); const ret = clamp(Math.round(23 + gauss() * 7 + (free ? 9 : 0) + (R() < 0.06 ? 18 : 0)), 5, 60);
+    // short of the landing zone (6-2-4): like out of bounds, or where it came down if that is better
+    if (R() < (free ? 0.2 : 0.008) * disc) { TS[side(kicker)].pen++; return setPoss(recv, RULES.koShort(from, free, Math.round(100 - from - clamp(45 + gauss() * 6, 30, 58))), 'kick'); }
+    // touchback at the 35 (6-1-5); most kicks come down in the landing zone and are returned (2025: about 3 in 4, to about the 29)
+    const tb = from >= 50 ? R() < 0.85 : !free && R() < clamp(0.17 + (kp - 70) * 0.008, 0.05, 0.4);
+    if (tb) return setPoss(recv, RULES.koTouchback(from, null), 'kick');
+    tick(5); const ret = clamp(Math.round(28 + gauss() * 7 + (free ? 4 : 0) + (R() < 0.06 ? 18 : 0)), 5, 60);
     if (R() < 0.01) { S.poss = recv; return scoreIt(recv, 6, 'Kick return TD', true, `${tm(recv).abbr} kick return touchdown`); }
     if (R() < 0.008) return setPoss(kicker, 100 - ret, 'kick');
     setPoss(recv, R() < 0.07 ? Math.max(1, ret - 10) : ret, 'kick');
   };
   const punt = tid => {
-    S.clock = Math.max(0, S.clock - S.runoff); S.runoff = 0; S.toChecked = false;
+    S.clock = Math.max(0, S.clock - S.runoff); S.runoff = 0; S.toChecked = false; S.untimed = false;
     const recv = opp(tid), pp = P(U[tid].p), kp = pp ? pp.a.kpw : 65, dist = Math.round(clamp(41 + (kp - 70) * 0.25 + gauss() * 5.5, 22, 70)), land = S.yl + dist; tick(6);
     if (pp) { add(pp.id, 'pnt', 1); add(pp.id, 'pnty', dist); } TS[side(tid)].pnt++;
     closeDrive('Punt');
@@ -120,7 +129,7 @@ function fastGame(g, opt) {
     const ryl = clamp(100 - land + ret, 1, 99); setPoss(recv, !fair && R() < 0.07 ? Math.max(1, ryl - 10) : ryl, 'Punt');
   };
   const fieldGoal = tid => {
-    S.clock = Math.max(0, S.clock - S.runoff); S.runoff = 0; S.toChecked = false;
+    S.clock = Math.max(0, S.clock - S.runoff); S.runoff = 0; S.toChecked = false; S.untimed = false;
     const fg = fgProb(tm(tid), Math.round(S.yl)), k = P(U[tid].k), good = R() < fg.p; tick(4);
     if (k) { add(k.id, 'fga', 1); if (good) add(k.id, 'fgm', 1); } TS[side(tid)].fga++; if (good) TS[side(tid)].fgm++;
     if (good) { closeDrive('FG', `${fsimShort(k)} ${fg.d}-yd FG`); return scoreIt(tid, 3, `${fg.d}-yd FG`); }
@@ -131,18 +140,21 @@ function fastGame(g, opt) {
     if (S.q >= 4 && S.clock < S.qlen * 0.6 && [-2, 1, 5, -5, -10, -12].includes(d)) {
       const e = E[t], pass = R() < 0.55, ok = R() < clamp(0.47 + (pass ? e.cv : e.rn) * 0.012, 0.25, 0.7); TS[side(t)].plays++;
       if (ok) { S.score[t] += 2; TS[side(t)].pts += 2; LS[side(t)][Math.min(S.q, 5) - 1] += 2; }
-      S.pat = null; return;
+    } else {
+      const fg = fgProb(tm(t), 85), k = P(U[t].k), good = R() < fg.p; if (k) { add(k.id, 'xpa', 1); if (good) add(k.id, 'xpm', 1); } TS[side(t)].xpa++;
+      if (good) { S.score[t] += 1; TS[side(t)].pts += 1; LS[side(t)][Math.min(S.q, 5) - 1] += 1; }
     }
-    const fg = fgProb(tm(t), 85), k = P(U[t].k), good = R() < fg.p; if (k) { add(k.id, 'xpa', 1); if (good) add(k.id, 'xpm', 1); } TS[side(t)].xpa++;
-    if (good) { S.score[t] += 1; TS[side(t)].pts += 1; LS[side(t)][Math.min(S.q, 5) - 1] += 1; }
-    S.pat = null;
+    S.pat = null; if (S.ot && RULES.otTry(S.ot, t, S.score) === 'over') S.over = true;
   };
   const endQuarter = () => {
-    const q = S.q; S.runoff = 0; S.toChecked = false;
+    const q = S.q; S.runoff = 0; S.toChecked = false; S.untimed = false;
     if (q === 2) { closeDrive('End of half'); S.q = 3; S.clock = S.qlen; S.to[H.id] = S.to[A.id] = 3; S.kickNext = S.recvFirst; S.freeKick = false; return; }
     if (q === 1 || q === 3) { S.q++; S.clock = S.qlen; return; }
     const tie = S.score[H.id] === S.score[A.id];
-    if (tie && (q === 4 || po)) { closeDrive('End of regulation'); S.q++; S.clock = S.qlen; S.to[H.id] = S.to[A.id] = 2; S.pat = null; S.kickNext = R() < 0.5 ? H.id : A.id; if (LS[0].length < 5) { LS[0].push(0); LS[1].push(0); } return; }
+    if (q === 4 && tie) { closeDrive('End of regulation'); S.q = 5; S.clock = po ? S.qlen : S.tim.OT; S.to[H.id] = S.to[A.id] = po ? 3 : 2; S.pat = null; S.freeKick = false;
+      const recv = R() < 0.5 ? H.id : A.id; S.ot = RULES.otNew(recv, opp(recv)); S.kickNext = opp(recv); if (LS[0].length < 5) { LS[0].push(0); LS[1].push(0); } return; }
+    if (q >= 5 && po) { S.q++; S.clock = S.qlen; const k = RULES.qLike(S.q, true);      // playoff overtime goes on: a kickoff and three timeouts each 'half' (16-4)
+      if (k === 1 || k === 3) { closeDrive('End of period'); S.to[H.id] = S.to[A.id] = 3; S.freeKick = false; S.pat = null; const recv = k === 3 ? S.ot.B : (R() < 0.5 ? H.id : A.id); S.kickNext = opp(recv); } return; }
     closeDrive('End of game'); S.over = true;
   };
   const cpuTimeout = () => {
@@ -248,6 +260,16 @@ function fastGame(g, opt) {
     if (offF) return r < 0.42 ? { by: S.poss, y: -5, dead: true } : r < 0.92 ? { by: S.poss, y: -10 } : { by: S.poss, y: -15 };
     return r < 0.35 ? { by: opp(S.poss), y: 5, dead: true } : r < 0.7 ? { by: opp(S.poss), y: 5, auto: true } : r < 0.9 ? { by: opp(S.poss), y: Math.round(8 + R() * 22), auto: true } : { by: opp(S.poss), y: 15, auto: true };
   };
+  const flagClock = (f, pre, stop) => {
+    const off = S.poss, sd = S.score[off] - S.score[opp(off)], half1 = RULES.qLike(S.q, po) === 2, wantT = half1 || sd <= 0, post2 = RULES.warnQ(S.q, po) && S.clock <= S.WARN;
+    S.runoff = stop || !S.wasRunning ? 0 : S.RUN * 0.55;
+    if (late() || (pre && f.by === off && (S.q === 4 || (S.q >= 5 && !po)))) S.runoff = 0;
+    if (!pre || !post2 || !S.wasRunning) return;
+    if (f.by !== off) { S.runoff = wantT ? 0 : S.RUN * 0.55; return; }
+    if (!half1 && sd > 0) return;      // the defense is behind: it turns the 10-second runoff down
+    if (S.to[off] > 0 && wantT && (sd < 0 || S.clock - S.tim.R10 <= 0)) { S.to[off]--; TS[side(off)].tos++; return; }
+    tick(S.tim.R10); S.runoff = S.clock > 0 ? S.RUN * 0.55 : 0;
+  };
   const applyFlag = f => {
     TS[side(f.by)].pen++; TS[side(f.by)].peny += Math.abs(f.y);
     const off = f.by === S.poss; let y = f.y; if (off) y = -Math.min(-y, Math.floor(S.yl / 2)); else y = Math.min(y, Math.max(1, Math.floor((100 - S.yl) / 2)), 99 - S.yl);
@@ -259,33 +281,35 @@ function fastGame(g, opt) {
   while (!S.over && guard++ < 2000) {
     if (opt.onSnap) opt.onSnap(S, H.id, A.id);      // QA: the state before each step (qa/wp_calib.cjs calibrates the win probability on it)
     if (S.pat) { pat(); continue; }
-    if (S.clock <= 0) { endQuarter(); continue; }
+    if (S.clock <= 0 && !S.untimed) { endQuarter(); continue; }      // an untimed down (4-8-2) is still to come
     if (S.kickNext != null) { const k = S.kickNext, fr = S.freeKick; S.kickNext = null; kickoff(k, fr); continue; }
-    if ((S.q === 2 || S.q === 4) && !S.warned[S.q] && S.clock > S.WARN && S.clock - S.runoff <= S.WARN) { S.clock = S.WARN; S.runoff = 0; S.warned[S.q] = true; continue; }
+    if (RULES.warnQ(S.q, po) && !S.warned[S.q] && S.clock > S.WARN && S.clock - S.runoff <= S.WARN) { S.clock = S.WARN; S.runoff = 0; S.warned[S.q] = true; continue; }
     if (!S.toChecked) { S.toChecked = true; if (cpuTimeout()) continue; }
     const off = S.poss;
-    if (S.down === 4) { const d = cpuFourth(off, { yl: Math.round(S.yl), togo: Math.max(1, Math.round(S.togo)), q: Math.min(S.q, 4), clock: Math.max(0, S.clock - S.runoff), qlen: S.qlen, sd: S.score[off] - S.score[opp(off)] });
+    if (S.down === 4) { let d = cpuFourth(off, { yl: Math.round(S.yl), togo: Math.max(1, Math.round(S.togo)), q: Math.min(S.q, 4), clock: Math.max(0, S.clock - S.runoff), qlen: S.qlen, sd: S.score[off] - S.score[opp(off)] }); d = RULES.otFourth(S.ot, off, S.score, d) || d;
       if ((d === 'punt' && S.yl < 72) || (d === 'fg' && S.yl >= 52)) { if (S.runoff > 0 && S.clock - S.runoff <= 0) { S.clock = 0; S.runoff = 0; continue; } if (d === 'punt') punt(off); else fieldGoal(off); continue; } }
     // the snap
     if (S.runoff > 0 && S.clock - S.runoff <= 0) { tick(S.clock); S.runoff = 0; continue; }
-    S.wasRunning = S.runoff > 0; tick(S.runoff); S.runoff = 0; S.toChecked = false;
+    S.wasRunning = S.runoff > 0; tick(S.runoff); S.runoff = 0; S.toChecked = false; const untimed = S.untimed; S.untimed = false;
     const f = flag(), so = side(off);
-    if (f && f.dead) { applyFlag(f); S.runoff = late() || !S.wasRunning ? 0 : S.RUN * 0.55; continue; }
+    if (f && f.dead) { applyFlag(f); flagClock(f, true, false); if (untimed) S.untimed = true; continue; }
     const yl0 = S.yl, togo0 = S.togo, clock0 = S.clock, down0 = S.down, def = opp(off);
     buf = { st: {}, ts: [] }; const res = snap();
     tick(res.t);
     let stop = !!res.clockStop, warn = false;
-    if ((S.q === 2 || S.q === 4) && !S.warned[S.q] && clock0 > S.WARN && S.clock <= S.WARN) { S.warned[S.q] = true; warn = true; stop = true; }
+    if (RULES.warnQ(S.q, po) && !S.warned[S.q] && clock0 > S.WARN && S.clock <= S.WARN) { S.warned[S.q] = true; warn = true; stop = true; }
     // a flag on the play: the other side takes the better of the play and the penalty. Accepted = the play is wiped out (its stats too)
     if (f && (f.by === off ? !res.turnover : !(res.td || (res.type !== 'inc' && !res.turnover && res.y >= f.y)))) {
       buf = null; TS[so].snaps++;
-      applyFlag(f); S.runoff = late() || stop || !S.wasRunning ? 0 : S.RUN * 0.55; continue;
+      applyFlag(f); flagClock(f, false, stop);
+      if (S.clock <= 0 && clock0 > 0 && f.by !== off && !(RULES.qLike(S.q, po) === 4 && S.score[off] > S.score[def])) { S.untimed = true; S.runoff = 0; }      // 4-8-2-a
+      continue;
     }
     commit(); tadd(so, 'plays'); tadd(so, 'snaps'); if (drive) drive.plays++;
     if (down0 === 3) { tadd(so, 'tda'); }
     if (res.turnover === 'int') { tadd(so, 'to'); closeDrive('INT', res.desc); if (res.defTD) { S.poss = def; openDrive(); scoreIt(def, 6, 'Interception return TD', true, `${fsimShort(P(res.intBy))} interception return TD`); } else setPoss(def, res.retYl, 'INT'); continue; }
     if (res.turnover === 'fumble') { tadd(so, 'to'); tadd(so, 'fumL'); const spot = clamp(yl0 + res.y, 1, 99); closeDrive('Fumble', res.desc); if (R() < 0.02) { S.poss = def; openDrive(); scoreIt(def, 6, 'Fumble return TD', true, 'Fumble return touchdown'); } else setPoss(def, 100 - spot, 'Fumble'); continue; }
-    if (yl0 + res.y <= 0 && !res.td) { S.score[def] += 2; TS[side(def)].pts += 2; LS[side(def)][Math.min(S.q, 5) - 1] += 2; closeDrive('Safety', `${tm(def).abbr} safety`); if (S.q >= 5) { S.over = true; break; } S.kickNext = off; S.freeKick = true; continue; }
+    if (yl0 + res.y <= 0 && !res.td) { safety(def, off); continue; }
     if (res.td) { if (drive) drive.yds += 100 - yl0; if (down0 === 3) tadd(so, 'tdc'); S.yl = 100; scoreIt(off, 6, 'TD', true, res.desc); continue; }
     if (res.type === 'inc') { S.down++; stop = true; }
     else { const ny = clamp(yl0 + res.y, 0.5, 99.5); if (drive) drive.yds += ny - yl0; S.yl = ny;
