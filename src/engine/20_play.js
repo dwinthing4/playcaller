@@ -735,9 +735,10 @@ class Play {
     }
     // moves when contact is coming
     const n = this.nearestFoe(c, 2.6, true);
-    if (n && c.upright() && !(c.moveCd > 0) && !n.d.bondBy) {
+    const sp0 = len2(c.vel), inPath = n && sp0 > 2 && ((n.d.p.x - c.p.x) * c.vel.x + (n.d.p.z - c.p.z) * c.vel.z) / (sp0 * Math.max(0.5, n.dist)) > 0.5, closing = n ? ((n.d.vel.x - c.vel.x) * (c.p.x - n.d.p.x) + (n.d.vel.z - c.vel.z) * (c.p.z - n.d.p.z)) / Math.max(0.5, n.dist) : 0;
+    if (n && c.upright() && !(c.moveCd > 0) && !n.d.bondBy && inPath && closing > 1.5 && n.dist > 1.1) {     // a move on the man in his way, coming at him (not on every man near him)
       c.moveCd = 0.3; const A = c.A, skill = (A.awr + A.elu) / 200;
-      if (this.r() < 0.28 + 0.3 * skill) {
+      if (this.r() < 0.28 + 0.3 * skill) { c.moveCd = 0.9;
         const power = (A.btk + A.str) / 2, shift = (A.elu + A.agi) / 2, r = this.r();
         if (shift > power + 4 ? r < 0.7 : r < 0.3) { inp.juke = true; inp.jukeSide = Math.sign((c.p.x - n.d.p.x) * dirZ) || 1; }
         else if (c.posName !== 'QB' && r < 0.85) { if (power > 75 && n.dist < 1.8) inp.truck = true; else inp.stiff = true; }
