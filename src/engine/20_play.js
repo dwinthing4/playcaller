@@ -1795,6 +1795,7 @@ class Play {
   }
   handFight(b, d, dt) {
     const hf = d.hf; if (!hf) return;
+    if (PHYS.dbgOldShed) { d.shedP = d.bondT / (d.shedNeed * (hf.oldU || (hf.oldU = 0.55 + this.r() * 0.9))); return; }     // QA: the old rolled shed time, for A/B runs
     const bt = d.bondT, dB = Math.max(0, bt - hf.B); hf.B = bt;
     const hb = hf.pp ? b.A.pbk : b.A.rbk, hd = hf.pp ? d.A.prs : d.A.bsh;
     hf.lev = cl(((d.crouch || 0) - (b.crouch || 0)) * 2.2, -1, 1);       // pad level: the low man wins
