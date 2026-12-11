@@ -700,13 +700,13 @@ class Play {
   throwMech(q, L) {
     const dx = L.x - q.p.x, dz = L.z - q.p.z, dm = Math.hypot(dx, dz) || 1, ux = dx / dm, uz = dz / dm, A = q.A, sp = len2(q.vel);
     const mv = cl((sp - 1.2) / Math.max(1, q.vmax - 1.2), 0, 1), along = sp > 0.5 ? (q.vel.x * ux + q.vel.z * uz) / sp : 1, f = q.fwd(), face = f.x * ux + f.z * uz;
-    let k = (1 + mv * (0.22 + 0.6 * cl((0.6 - along) / 1.6, 0, 1)) * cl(1.35 - A.tha / 200 - A.awr / 400, 0.5, 1.1)) * (1 + Math.max(0, 0.55 - face) * 0.3), vk = 1 - mv * Math.max(0, -along) * 0.12;
+    let k = (1 + mv * (0.22 + 0.6 * cl((0.6 - along) / 1.6, 0, 1)) * cl(1.35 - A.tha / 200 - A.awr / 400, 0.5, 1.1)) * (1 + Math.max(0, 0.55 - face) * 0.15), vk = 1 - mv * Math.max(0, -along) * 0.12;
     let lane = 0, hit = null;
     for (const d of this.D) { if (!d.upright()) continue; const ex = d.p.x - q.p.x, ez = d.p.z - q.p.z, ed = Math.hypot(ex, ez) || 1e-6; if (ed > 3) continue;
       const closing = ((d.vel.x - q.vel.x) * -ex + (d.vel.z - q.vel.z) * -ez) / ed;
       if (d.wrapped || d.engaged || (ed < 1.05 && closing > 1.2 && !d.bondBy)) hit = d;
       if (!d.bondBy && (ex * ux + ez * uz) / ed > 0.3) lane = Math.max(lane, 1 - ed / 3); }
-    if (lane) { k *= 1 + lane * 0.4; vk *= 1 - lane * 0.08; }
+    if (lane) { k *= 1 + lane * 0.25; vk *= 1 - lane * 0.08; }
     if (hit) { k *= 2.2; vk *= 0.72; }
     return { k, vk, hit, lane, mv, along };
   }
@@ -1276,7 +1276,7 @@ class Play {
     const S = p.size || 1, up = p.upright(), lay = p.layT > 0 || (p.diving && p.lungeT > 0), f = p.fwd(), ld = lay && p.layDir ? p.layDir : f;
     if (lay) return { c: V3(p.p.x + ld.x * 0.45, 0.6 * S, p.p.z + ld.z * 0.45), A: 0.98 * S, f: ld };
     if (!up) return { c: V3(p.p.x, 0.32, p.p.z), A: 0.3, f, body: true };
-    return { c: V3(p.p.x + f.x * 0.05, (1.4 - 0.25 * p.crouch) * S + (p.jumpY || 0), p.p.z + f.z * 0.05), A: 0.72 * S + (p.swatT > 0 ? 0.1 : 0), f };
+    return { c: V3(p.p.x + f.x * 0.05, (1.4 - 0.25 * p.crouch) * S + (p.jumpY || 0), p.p.z + f.z * 0.05), A: 0.82 * S + (p.swatT > 0 ? 0.1 : 0), f };     // arm length + shoulder + lean: how far from his chest his hands get
   }
   // 0..1: can his eyes be on the ball (the head turns ~80 degrees off the shoulders; a ball up over his head he looks up and back for)
   // (at the hands, inc = true: judged by where the ball comes in from, not where it is against his body)
