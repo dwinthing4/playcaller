@@ -16,7 +16,7 @@ const check = (c, what) => { (c ? ok : fails).push(what); console.log((c ? 'PASS
 page.on('pageerror', e => errs.push('pageerror: ' + e.message + '\n' + (e.stack || '').split('\n').slice(0, 4).join('\n')));
 page.on('console', m => { if (m.type() === 'error' && !/fonts\.g|ERR_|net::/.test(m.text())) errs.push('console: ' + m.text()); });
 await page.goto('file:///' + path.join(root, 'dist', 'playcaller.html').replace(/\\/g, '/')); await page.waitForTimeout(500);
-await page.evaluate(() => { try { localStorage.removeItem('pc_cam_v1'); } catch (e) { } NG.slot = 1; NG.qlen = 60; createLeague(); pickTeam(L.teams[5].id); });
+await page.evaluate(() => { try { localStorage.removeItem('pc_cam_v1'); } catch (e) { } NG.slot = 1; NG.qlen = 120; createLeague(); pickTeam(L.teams[5].id); });
 const G = () => page.evaluate(() => { const g = MATCH._G; if (!g) return null; const pl = g.play; return { kbar: !!(g.kpow || g.kaim), stage: g.stage, ready: g.ready, side: g.userSide, sheet: g.sheet ? g.sheet.side : null, phase: pl && pl.phase, liveT: pl && pl.liveT, thrown: pl && pl.thrown, air: pl && pl.ball && pl.ball.state, scramble: pl && pl.scramble, pass: pl && pl.pass, qbz: pl && pl.qb ? pl.qb.p.z : null, qbx: pl && pl.qb ? pl.qb.p.x : null, los: pl && pl.losZ, aim: !!(pl && pl.aimAt), kick: !!g.kickCb, over: g.over, carrierQB: pl && pl.carrier === pl.qb }; });
 let n = 0; const shot = async name => page.screenshot({ path: path.join(shots, `${which}_${String(n++).padStart(2, '0')}_${name}.png`) });
 const wait = ms => page.waitForTimeout(ms);
@@ -81,6 +81,23 @@ while (guard++ < 500 && !(did.pass1 && did.run1 && did.joy && did.def && did.pan
         await wait(200); await shot('ball_in_air');
         did.pass1 = could; await wait(2500); continue;
       }
+      if (!did.run1) {
+        const free = await page.evaluate(() => { const pl = MATCH._G.play; return !!(pl && pl.phase === 'live' && pl.carrier === pl.qb && pl.qb.upright() && !pl.foes(pl.qb).some(d => d.wrapped)); });
+        if (!free) { console.log('(QB already hit before the run drag; next snap)'); await wait(2500); continue; }
+        // drag toward the defense: the QB tucks it and runs where you drag
+        const sx = vw * 0.5, sy = vh * 0.6; await page.mouse.move(sx, sy); await page.mouse.down(); await page.mouse.move(sx + 10, sy - 90, { steps: 8 });
+        const gr = await G(), z0 = gr.qbz; check(!gr.aim, 'dragging forward does not aim a throw');
+        const spr = await page.evaluate(() => MATCH._G.play.input.sprint); check(spr === true, 'dragging far out sprints');
+        let best = -9, g3 = gr; for (let k = 0; k < 10; k++) { await wait(220); g3 = await G(); if (g3.qbz != null) best = Math.max(best, g3.qbz - z0); if (g3.scramble) break; }
+        await shot('qb_run'); await page.mouse.up();
+        check(!g3.thrown && (best > 2 || g3.scramble), `dragging forward makes the QB run (moved ${best.toFixed(1)} m upfield, scramble=${g3.scramble})`);
+        did.run1 = true; await wait(2500); continue;
+      }
+      if (!did.joy) {
+        // pocket stick: hold left on the joystick
+        const jb = await page.$('.joy.show'); if (jb) { const r = await jb.boundingBox(); const x0 = (await G()).qbx; await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2); await page.mouse.down(); await page.mouse.move(r.x + r.width / 2 - 40, r.y + r.height / 2, { steps: 4 }); await wait(350); const x1 = (await G()).qbx; await page.mouse.up(); check(Math.abs(x1 - x0) > 0.4, `pocket stick moves the QB (dx=${(x1 - x0).toFixed(2)} m)`); } else check(false, 'pocket stick visible');
+        did.joy = true; await wait(2500); continue;
+      }
       if (!did.flick) {     // a quick flick: a bullet
         const sx = vw * 0.55, sy = vh * 0.45; await page.mouse.move(sx, sy); await page.mouse.down(); await page.mouse.move(sx - 10, sy + 60, { steps: 2 }); await page.mouse.move(sx - 20, sy + 130, { steps: 2 });
         const could = await page.evaluate(() => MATCH._G.play.canThrow()); await page.mouse.up(); await wait(120);
@@ -90,22 +107,6 @@ while (guard++ < 500 && !(did.pass1 && did.run1 && did.joy && did.def && did.pan
         const sx = vw * 0.55, sy = vh * 0.45; await page.mouse.move(sx, sy); await page.mouse.down(); await page.mouse.move(sx - 20, sy + 150, { steps: 8 }); await wait(1300); await shot('aim_lob');
         const could = await page.evaluate(() => MATCH._G.play.canThrow()); await page.mouse.up(); await wait(200);
         if (could) { const t = await touchNow(); check(t > 0.6, `holding the aim still lofts a lob (touch ${t})`); } did.lob = could; await wait(2500); continue;
-      }
-      if (!did.run1) {
-        // drag toward the defense: the QB tucks it and runs where you drag
-        const sx = vw * 0.5, sy = vh * 0.6; await page.mouse.move(sx, sy); await page.mouse.down(); await page.mouse.move(sx + 10, sy - 90, { steps: 8 });
-        const gr = await G(), z0 = gr.qbz; check(!gr.aim, 'dragging forward does not aim a throw');
-        let best = -9, g3 = gr; for (let k = 0; k < 10; k++) { await wait(220); g3 = await G(); if (g3.qbz != null) best = Math.max(best, g3.qbz - z0); if (g3.scramble) break; }
-        const spr = await page.evaluate(() => MATCH._G.play.input.sprint); await page.mouse.move(sx + 10, sy - 140, { steps: 4 }); await wait(150); const spr2 = await page.evaluate(() => MATCH._G.play.input.sprint);
-        check(spr2 === true, `dragging far out sprints (${spr} -> ${spr2})`);
-        await shot('qb_run'); await page.mouse.up();
-        check(!g3.thrown && (best > 2 || g3.scramble), `dragging forward makes the QB run (moved ${best.toFixed(1)} m upfield, scramble=${g3.scramble})`);
-        did.run1 = true; await wait(2500); continue;
-      }
-      if (!did.joy) {
-        // pocket stick: hold left on the joystick
-        const jb = await page.$('.joy.show'); if (jb) { const r = await jb.boundingBox(); const x0 = (await G()).qbx; await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2); await page.mouse.down(); await page.mouse.move(r.x + r.width / 2 - 40, r.y + r.height / 2, { steps: 4 }); await wait(350); const x1 = (await G()).qbx; await page.mouse.up(); check(Math.abs(x1 - x0) > 0.4, `pocket stick moves the QB (dx=${(x1 - x0).toFixed(2)} m)`); } else check(false, 'pocket stick visible');
-        did.joy = true; await wait(2500); continue;
       }
     }
     await wait(300); continue;

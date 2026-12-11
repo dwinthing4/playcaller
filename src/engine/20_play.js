@@ -1318,10 +1318,10 @@ class Play {
   catchQ(h, contest) {
     const p = h.p, B = this.ball, A = p.A, S = p.size || 1, off = p.unit === 'O', see = this.seeBall(p, B, true), ready = cl((p.eyeT || 0) / 0.3, 0, 1), eyes = ready * (0.35 + 0.65 * see);
     const cen = cl(1 - h.dmin / h.A, 0, 1), tips = cl((h.dmin - 0.42 * S) / Math.max(0.1, h.A - 0.42 * S), 0, 1), low = Math.max(0, 0.75 * S - B.p.y), osh = see < 0.55 && !(p.layT > 0), wet = this.env.wet ? (this.env.snow ? 0.05 : 0.04) : 0;
-    const skill = off ? p.hands : cl(0.36 + (A.hnd || 50) * 0.0058 + (p.tr.includes('ballhawk') ? 0.05 : 0), 0.3, 0.92);
+    const skill = off ? p.hands : cl(0.34 + (A.hnd || 50) * 0.0058 + (p.tr.includes('ballhawk') ? 0.05 : 0), 0.3, 0.92);
     let D = tips * 0.3 + (1 - eyes) * 0.3 + Math.max(0, h.vm - 22) * 0.01 + low * 0.35 + (osh ? 0.05 : 0) + wet + this.env.cold * 0.02 + (p.layT > 0 || (p.diving && p.lungeT > 0) ? 0.08 : 0) + (contest || 0);
     if (p.tr.includes('hands') && off) D -= 0.03;
-    const out = { q: skill - D - 0.56, eyes, osh, low: low > 0.2, cen };
+    const out = { q: skill - D - 0.545, eyes, osh, low: low > 0.2, cen };
     if (PHYS.dbg) PHYS.dbg.push({ who: p === B.target0 ? 'tgt' : off ? 'O' : 'D', q: out.q, cen, eyes, vm: h.vm, osh, low: low > 0.2, contest: contest || 0 });
     return out;
   }
@@ -1805,7 +1805,7 @@ class Play {
     hf.win = ph > 0.08 && ph < 0.36;
     d.shedP += dB / d.shedNeed * cl(0.7 + 0.3 * hf.ins + 0.25 * hf.lev + 0.45 * hf.ang, 0.3, 1.8);
     // the AI's move: a savvy rusher waits for the hands to come out, a raw one just goes
-    if (d !== this.userD && bt > hf.next && (hf.win || bt > hf.next + 0.35 * hf.sk)) {
+    if ((d !== this.userD || !(this.t - (d.userShedT || -9) < 1.5)) && bt > hf.next && (hf.win || bt > hf.next + 0.35 * hf.sk)) {     // (your man fights on his own when you leave the buttons alone)
       const rm = d.rushMove, mv = !hf.pp ? (hf.lev > 0.2 || hf.ins > 0.3 ? 'bull' : hf.ang > 0.3 ? 'rip' : 'swim') : rm === 'bull' ? 'bull' : rm === 'speed' ? 'rip' : 'swim';
       this.shedMove(b, d, mv, false); hf.next = bt + 0.7 + (1 - hf.sk) * 0.5;
     }
@@ -1819,7 +1819,7 @@ class Play {
   shedMove(b, d, mv, user) {
     const hf = d.hf, s = this.shedScore(b, d, mv);
     this.act(d, 'shed', { move: mv, ok: s > 0 });
-    if (s > 0) { d.shedP += (user ? 0.3 : 0.12) + Math.min(0.5, s * (user ? 1.2 : 0.6)); hf.ins = cl(hf.ins + 0.4, -1, 1); if (mv === 'bull') { b.vel.x -= (d.p.x - b.p.x) * 1.2; b.vel.z -= (d.p.z - b.p.z) * 1.2; } }
+    if (s > 0) { d.shedP += (user ? 0.15 : 0.12) + Math.min(user ? 0.3 : 0.5, s * 0.6); hf.ins = cl(hf.ins + 0.4, -1, 1); if (mv === 'bull') { b.vel.x -= (d.p.x - b.p.x) * 1.2; b.vel.z -= (d.p.z - b.p.z) * 1.2; } }
     else { d.shedP = Math.max(0, d.shedP - 0.06); hf.ins = cl(hf.ins - 0.3, -1, 1); }
     return s > 0;
   }
@@ -1832,7 +1832,7 @@ class Play {
   // your Swim / Rip / Bull: right on the blocker's punch it works; mistimed, he resets his hands and you're stuck a beat
   userShed(p) {
     const inp = this.input, mv = inp.shed; inp.shed = false;
-    const b = p.bondBy; if (!b || !p.hf || p.shedCdU > 0 || !p.upright()) return;
+    const b = p.bondBy; p.userShedT = this.t; if (!b || !p.hf || p.shedCdU > 0 || !p.upright()) return;
     const ok = this.shedMove(b, p, mv === 'rip' || mv === 'bull' ? mv : 'swim', true);
     p.shedCdU = ok ? 0.25 : 0.6;
     if (p.shedP >= 1) this.shed(b, p, 'sheds the block');
