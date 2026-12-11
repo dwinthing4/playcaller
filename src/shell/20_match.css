@@ -45,7 +45,7 @@ body.ingame #app{display:none}
 .ban b.good{background:#ffcf3f;color:#0b0c0e}.ban b.bad{background:#d4202a;color:#fff}.ban b.td{background:var(--tc);color:var(--tcink);font-size:clamp(52px,15vw,116px)}
 .ban span{display:table;margin:0 auto;font:var(--cond-w) 17px var(--cond);color:#0b0c0e;background:#fff;letter-spacing:.08em;padding:5px 12px 4px;text-transform:uppercase}
 /* coordinator lower third */
-#hud .csay{position:absolute;left:0;right:0;margin:0 auto;width:fit-content;bottom:calc(22px + var(--sab));display:flex;gap:10px;align-items:center;max-width:min(560px,94vw);background:var(--h-bga);box-shadow:inset 0 4px 0 var(--tc);padding:12px 14px 8px 8px;opacity:0;transition:opacity .25s;border-radius:var(--r)}
+#hud .csay{position:absolute;left:10px;right:auto;margin:0;width:fit-content;top:calc(172px + var(--sat));display:flex;gap:10px;align-items:center;max-width:min(380px,74vw);background:var(--h-bga);box-shadow:inset 0 4px 0 var(--tc);padding:12px 14px 8px 8px;opacity:0;transition:opacity .25s;border-radius:var(--r)}
 #hud .csay.show{opacity:1}#hud .csay canvas{width:46px;height:46px;background:var(--fill);flex:none;border-radius:var(--r)}
 #hud .csay p{margin:0;font:500 14px/1.3 var(--body);color:var(--ink);display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}#hud .csay p b{font:var(--cond-w) 12px var(--cond);color:var(--gold);letter-spacing:.07em;text-transform:uppercase;display:block}
 
@@ -211,7 +211,7 @@ body.phonemode .acts .a.wide{height:42px;border-radius:var(--a-wr,21px);padding:
 body.phonemode #gui .joy{display:none!important}
 
 /* the sim speed bar sits at the bottom: lift the coordinator tip above it */
-#game.spdon #hud .csay{bottom:calc(84px + var(--sab))}
+/* the coordinator's word sits top-left under the scorebug row, clear of the backfield (bottom-centre in the behind-QB view) */
 
 /* ---------- game day: the weather chip and crowd meter (top right), the referee's call, take the penalty or the play ---------- */
 #hud .gday,#hud .refc{z-index:3}

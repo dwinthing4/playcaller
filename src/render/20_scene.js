@@ -1516,9 +1516,10 @@ const R = {
       if (S.dyn && play.phase !== 'pre') {
         if (passAir) { dm = 0.4 + 0.45 * airU; dd = Math.min(1, lerp3(1, 13.5 * near / baseD, Math.min(1, airU * 1.25))); dy = Math.max(0, b.p.y - 1.8) * 0.45; }
         else if (runner) { dm = 1; dd = Math.min(1, 9.5 * near / baseD); }
-        else if (play.phase === 'dead') { dm = dynP; dd = dynD; }        // hold the shot on the tackle
+        else if (play.phase === 'dead' && play.result && play.result.carrier != null && !/inc|away/.test(play.result.type || '')) { dm = dynP; dd = dynD; }        // hold the shot on the tackle
+        // (an incompletion, a throwaway, nobody with the ball: back out to the normal shot, dm/dd stay 0/1, eased a little quicker below)
       }
-      const ke = snap0 ? 1 : 1 - Math.exp(-dt * (dm > dynP ? 3 : 1.6)); dynP += (dm - dynP) * ke; dynD += (dd - dynD) * ke; dynY += (dy - dynY) * (snap0 ? 1 : 1 - Math.exp(-dt * 5));
+      const ke = snap0 ? 1 : 1 - Math.exp(-dt * (dm > dynP ? 3 : play.phase === 'dead' && dm === 0 ? 4 : 1.6)); dynP += (dm - dynP) * ke; dynD += (dd - dynD) * ke; dynY += (dy - dynY) * (snap0 ? 1 : 1 - Math.exp(-dt * 5));
     }
     const lowP = (side ? 13 : 15) * Math.PI / 180, pitch = lerp3(pitch0, Math.min(pitch0, lowP), dynP);
     const f = opts.focus, lx0 = lx, lz0 = lz;

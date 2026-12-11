@@ -46,7 +46,7 @@ eq(RULES.yardsTxt(E(40, 1, 10, { code: 'IG', spotYl: 25 }), RULES.PEN.IG), 'at t
 
 // ---- the clock, scaled (Rule 4)
 const T2 = RULES.timing(120), T15 = RULES.timing(900);
-chk(T2, { RUN: 4.2, WARN: 30, LATE5: 40, R10: 120 * 10 / 900, OT: 80 }, '2-minute quarters');
+chk(T2, { RUN: 4.2, WARN: 30, LATE5: 40, R10: 120 * 10 / 900, OT: 150 }, '2-minute quarters (OT never under 2:30, so both teams get their possession)');
 chk(T15, { RUN: 22, WARN: 120, LATE5: 300, R10: 10, OT: 600 }, '15-minute quarters: the real numbers');
 eq(RULES.timing(60).R10, 1, 'the runoff is at least a second');
 eq(RULES.qLike(5, false), 4, 'regular-season overtime is clocked like the 4th quarter');

@@ -103,7 +103,7 @@ function fiveVs15(a, b) {
 //   LATE5  'inside the last five minutes of the second half' (4-3-2): a third of the 4th quarter.
 //   R10    the 10-second runoff (4-7-1): 10/900 of a quarter, at least a second.
 //   OT     the regular-season overtime period (16-3): 10:00, two thirds of a quarter. Playoff periods are a full quarter (16-4).
-function timing(qlen) { return { RUN: Math.max(3, Math.min(22, qlen * 0.035)), WARN: Math.min(120, qlen * 0.25), LATE5: qlen / 3, R10: Math.max(1, qlen * 10 / 900), OT: Math.round(qlen * 10 / 15) }; }
+function timing(qlen) { return { RUN: Math.max(3, Math.min(22, qlen * 0.035)), WARN: Math.min(120, qlen * 0.25), LATE5: qlen / 3, R10: Math.max(1, qlen * 10 / 900), OT: Math.round(Math.max(qlen * 10 / 15, Math.min(150, qlen * 2))) }; }
 // which quarter's clock rules a period follows. Regular-season overtime is played like the 4th quarter (16-3-e); in the playoffs OT2
 // ends like the 1st half and OT4 like the 4th quarter, and after OT4 the cycle starts again with a new toss (16-4-h, i).
 function qLike(q, po) { return q <= 4 ? q : po ? ((q - 5) % 4) + 1 : 4; }

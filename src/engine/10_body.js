@@ -65,7 +65,7 @@ class Player {
       mass: o.mass, vmax: o.vmax, a0: o.a0, cut: o.cut, strength: o.strength, balCarry: o.balCarry, grip: o.grip, hands: o.hands, arm: o.arm, accu: o.accu, range: o.range || 50, accK: o.accK || 0.9, jball: o.jball || 50, dball: o.dball || 50, A: o.A, tr: o.tr || [],
       p: v2(o.x, o.z), vel: v2(), acc: v2(), heading: o.heading || 0,
       crouch: 0.1, crouchT: 0.1, lean: v2(), th: v2(), om: v2(), ext: v2(),
-      bal: 'up', fallT: 0, stumbleT: 0, cycle: 0, stepFreq: 2, beta: 0.6, moving: false, gripUse: 0, slipMeter: 0,
+      bal: 'up', fallT: 0, stumbleT: 0, clk: 0, bendS: 0, bendT: -1, cycle: 0, stepFreq: 2, beta: 0.6, moving: false, gripUse: 0, slipMeter: 0,
       jukeT: 0, jukeDir: v2(), spinT: 0, spinSign: 1, stiffT: 0, stiffTarget: null, truckT: 0,
       lungeT: 0, lungeVel: v2(), lungeDir: v2(), cooldown: 0, engaged: false, wrapped: false,
       wq: 0, gripT: 0, gripLoad: 0, gripCap: 0, contactH: 0.9, brokeDown: false, lowness: 0,
@@ -136,18 +136,27 @@ function locomote(p, desired, dt, env, opts = {}) {
 function startFall(p, play) {
   if (p.bal === 'fall' || p.bal === 'down') return;
   p.bal = 'fall'; p.fallT = 0;
-  if (len2(p.th) < 1e-3) p.th = v2(p.fwd().x * 0.6, p.fwd().z * 0.6);
+  if (len2(p.th) < 1e-3) tipOver(p, p.fwd().x, p.fwd().z);
   if (play) play.onFall(p);
+}
+// Start a body tipping toward (dx, dz) with a fast swing, not a snapped-in tilt: the pendulum carries it down over the next
+// few frames, so the head and hips don't jump half a metre in one step. w: swing speed, rad/s.
+function tipOver(p, dx, dz, w = 4.5) {
+  const l = Math.hypot(dx, dz); if (l < 1e-6) return; dx /= l; dz /= l;
+  if (len2(p.th) < 0.05) p.th = v2(p.th.x + dx * 0.05, p.th.z + dz * 0.05);
+  const along = p.om.x * dx + p.om.z * dz; if (along < w) { p.om.x += dx * (w - along); p.om.z += dz * (w - along); }
 }
 // Inverted-pendulum balance with saturating muscle torque.
 function balance(p, dt, play) {
+  p.clk += dt;      // the body's own clock (poseBody eases the bend by it)
   if (p.bal === 'down') {
     p.om = v2(); p.ext = v2(); p.downT = (p.downT || 0) + dt;
     if ((p.canRise || (!p.wrapped && !p.isCarrier)) && p.downT > (p.riseDelay || 1.1)) p.bal = 'rise';
     return;
   }
   if (p.bal === 'rise') {
-    const k = Math.min(1, dt * 1.9 * (p.riseK || 1)); p.th.x -= p.th.x * k;      // riseK: quicker between plays (deadAI) p.th.z -= p.th.z * k; p.om = v2(); p.ext = v2();
+    // riseK: quicker between plays (deadAI)
+    const k = Math.min(1, dt * 1.9 * (p.riseK || 1)); p.th.x -= p.th.x * k; p.th.z -= p.th.z * k; p.om = v2(); p.ext = v2();
     p.crouch = 0.1 + 0.75 * cl(len2(p.th) / 0.8, 0, 1);
     if (len2(p.th) < 0.06) { p.bal = 'up'; p.downT = 0; p.th = v2(); }
     return;
@@ -318,7 +327,9 @@ function poseBody(p, lookAt) {
   const S = p.size || 1, W = S * (p.girth || 1), pelvisH = (0.93 - 0.22 * p.crouch - Math.min(0.06, sp * 0.006) + bounce - 0.16 * st3 - 0.06 * st2 - 0.05 * engaged) * S;
   const f3 = V3(Math.sin(p.heading), 0, Math.cos(p.heading)), hinge = run ? (0.17 * p.crouch + 0.1 * st3) * S : 0;
   const jy = run ? (p.jumpY || 0) : 0, pelvis = add3(add3(V3(p.p.x, (p.yOff || 0) + jy, p.p.z), mul3(U, pelvisH)), mul3(f3, -hinge + (B && run ? B[1] * S : 0)));
-  const bend = !run ? (p.bal === 'rise' ? 0.6 : 0.38) + (B ? B[2] * 0.5 : 0) : (0.85 * p.crouch + 0.014 * sp + (p.lungeT > 0 ? 0.55 : 0) + (p.truckT > 0 ? 0.35 : 0) + (p.wrapped ? 0.3 : 0) + 1.25 * st3 + 0.25 * st2 + 0.4 * engaged + (B ? B[2] : 0));
+  const bend0 = !run ? (p.bal === 'rise' ? 0.6 : 0.38) + (B ? B[2] * 0.5 : 0) : (0.85 * p.crouch + 0.014 * sp + (p.lungeT > 0 ? 0.55 : 0) + (p.truckT > 0 ? 0.35 : 0) + (p.wrapped ? 0.3 : 0) + 1.25 * st3 + 0.25 * st2 + 0.4 * engaged + (B ? B[2] : 0));
+  // eased over ~70 ms: a lunge, a broken block, a wrap-up or the end of a get-up used to snap the chest half a metre in one step
+  let bend = bend0; { const d = p.clk - p.bendT; if (p.bendT >= 0 && d >= 0 && d < 0.3) bend = p.bendS += (bend0 - p.bendS) * Math.min(1, d / 0.07); else p.bendS = bend0; p.bendT = p.clk; }
   const tu = norm3(add3(U, mul3(f3, bend))), c1 = cross3(f3, tu); let rT;
   if (len3(c1) > 0.3) rT = norm3(c1); else { const rw = V3(-f3.z, 0, f3.x); rT = norm3(sub3(rw, mul3(tu, dot3(rw, tu)))); }
   if (p.headOffset) rT = norm3(rotAbout(rT, tu, -p.headOffset));
@@ -455,6 +466,6 @@ function poseArms(p, J, game) {
   J.arms = arms; return J;
 }
 PHYS.setWidth = k => { FIELD.wk = Math.max(0.5, Math.min(1, +k || 1)); FIELD.halfW = 26.667 * YD * FIELD.wk; };     // phone games use a narrower field
-Object.assign(PHYS._, { G, DT, FIELD, latM, v2, len2, cl, lp, frac, smooth, sstep, V3, add3, sub3, mul3, dot3, cross3, len3, norm3, wrapAng, physFrom, Player, slewHeading, locomote, startFall, balance, gait, hitBody, bodyDynamics, segSeg, bodyOverlap, pushOut, quickCaps, bodyCaps, ik2, BODY, rotAbout, poseBody, poseArms });
+Object.assign(PHYS._, { G, DT, FIELD, latM, v2, len2, cl, lp, frac, smooth, sstep, V3, add3, sub3, mul3, dot3, cross3, len3, norm3, wrapAng, physFrom, Player, slewHeading, locomote, startFall, tipOver, balance, gait, hitBody, bodyDynamics, segSeg, bodyOverlap, pushOut, quickCaps, bodyCaps, ik2, BODY, rotAbout, poseBody, poseArms });
 Object.assign(PHYS, { G, DT, FIELD, physFrom, poseBody, poseArms, BODY });
 })();

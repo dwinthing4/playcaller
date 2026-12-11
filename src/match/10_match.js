@@ -267,7 +267,7 @@ function nextSnap() {
 function startOT() {
   closeDrive('End of regulation'); G.q = 5; G.clock = G.playoffs ? G.qlen : G.tim.OT; G.to[G.hid] = G.to[G.aid] = G.playoffs ? 3 : 2; G.kickNext = null; G.pat = null; G.untimed = false;
   const recv = R() < 0.5 ? G.hid : G.aid; G.ot = RULES.otNew(recv, opp(recv));
-  banner('OVERTIME', `${TM(recv).name} receive · both teams get the ball`, 'good', 2600); G.pbp.push(`OT ${clockTxt(G.clock)} — Overtime: ${TM(recv).abbr} win the toss and receive`);
+  banner('OVERTIME', `${TM(recv).name} receive · both get the ball if time allows`, 'good', 2600); G.pbp.push(`OT ${clockTxt(G.clock)} — Overtime: ${TM(recv).abbr} win the toss and receive`);
   return after(2600, () => doKickoff(opp(recv)));
 }
 function endQuarter() {
@@ -345,6 +345,7 @@ function startPlay(op, dp, flip, custom) {
     R3D.snapCamera(pl, { camMode: G.camMode }); flash();
   }
   G.stage = 'pre'; G.preT = G.time;
+  if (G.warnBan) { G.warnBan = false; after(400, () => banner('TWO-MINUTE WARNING', '', '', 1500)); }
   actsFor(G.userSide === 'O' ? 'preO' : G.userSide === 'D' ? 'preD' : 'none');
   if (G.userSide !== 'O') after(G.userSide === 'D' ? 3000 : 1300, () => { if (G && G.play === pl && G.stage === 'pre' && pl.phase === 'pre') snapCall(pl); });
 }
@@ -405,7 +406,7 @@ function processResult(res, info) {
   rollInjury(res);
   if (!two) G.clock = Math.max(0, G.clock - (res.t || 0));
   let stop = !!res.clockStop, warn = false;
-  if (warnNow() && !G.warned[G.q] && clock0 > G.WARN && G.clock <= G.WARN) { G.warned[G.q] = true; warn = true; stop = true; }
+  if (warnNow() && !G.warned[G.q] && clock0 > G.WARN && G.clock <= G.WARN) { G.warned[G.q] = true; warn = true; stop = true; G.warnBan = true; }      // warnBan: shown after this play, or at the next snap if a score / turnover / return path cut in
   if (G.drive) { G.drive.plays++; }
   const pbp = t => G.pbp.push(`${qTxt(G.q)} ${clockTxt(clock0)} ${TM(off).abbr} ${ord(G.cur.down0)}&${Math.max(1, Math.round(togo0))} at ${spotTxt(yl0, off)}: ${t}`);
   const good = v => (v ? (uOff ? 'good' : 'bad') : (uOff ? 'bad' : 'good'));
@@ -461,7 +462,7 @@ function processResult(res, info) {
   if (G.down > 4) { banner('TURNOVER ON DOWNS', `${TM(def).name} take over`, good(false), 2000); const ny = 100 - G.yl; closeDrive('Downs'); after(2000, () => setPossession(def, ny, 'Downs')); return -1; }
   G.runoff = stop ? 0 : G.RUN * (0.85 + R() * 0.3);
   if (res.type === 'oob' && !warn && !lateNow()) G.runoff = G.RUN * 0.5;     // out of bounds: the clock starts again when the ball is spotted, except late in a half (4-3-2-a: on the snap)
-  if (warn) after(1500, () => banner('TWO-MINUTE WARNING', '', '', 1500));
+  if (warn) after(1500, () => { if (G && G.warnBan) { G.warnBan = false; banner('TWO-MINUTE WARNING', '', '', 1500); } });
   return warn ? 3000 : 1650;
 }
 function describe(res, info) {
@@ -1188,7 +1189,7 @@ const ACTS = {     // [buttons, hint with a mouse + keyboard, hint on a touch sc
   preD: [`<button class="a on" data-a="switch">Switch</button><button class="a on" data-a="dcall">Calls</button>`, 'E switch player · WASD move after the snap', 'Switch picks your defender'],
   qb: [`<button class="a wide on" data-a="away">Throw away</button>`, 'Drag back to aim, let go to throw: flick it = bullet, hold still (or Shift) = lob · drag forward to run · WASD moves in the pocket', 'Drag back to throw: flick = bullet, hold still = lob · drag forward to run · stick moves the QB'],
   run: [`<button class="a on" data-a="juke">Juke<span class="key">J</span></button><button class="a on" data-a="spin">Spin<span class="key">K</span></button><button class="a on" data-a="stiff">Stiff arm<span class="key">L</span></button><button class="a hot on" data-a="truck">Truck<span class="key">I</span></button>`, 'WASD or drag to run · Shift sprints (burns his wind) · let go and he keeps running', 'Drag far out to sprint'],
-  d: [`<button class="a on" data-a="dive">Dive<span class="key">X</span></button><button class="a on" data-a="hit">Hit<span class="key">R</span></button><button class="a big on" data-a="tackle">TACKLE<span class="key">Space</span></button><button class="a on" data-a="switch">Switch<span class="key">E</span></button>`, 'WASD or drag · Shift sprints · Space wraps up (sure) · R big hit (jars the ball, misses more) · X dive', 'Tackle wraps up · Hit jars the ball loose, misses more · drag far out to sprint'],
+  d: [`<button class="a on" data-a="dive">Dive<span class="key">X</span></button><button class="a on" data-a="hit">Hit<span class="key">R</span></button><button class="a big on" data-a="tackle">TACKLE<span class="key">Space</span></button><button class="a on" data-a="switch">Switch<span class="key">E</span></button>`, 'WASD or drag · Shift sprints · Space tackles (wraps up close, dives from farther) · R big hit (jars the ball, misses more) · X dive', 'Tackle wraps up close, dives from farther · Hit jars the ball loose, misses more · drag far out to sprint'],
   dBlk: [`<button class="a on" data-a="swim">Swim<span class="key">J</span></button><button class="a on" data-a="rip">Rip<span class="key">K</span></button><button class="a on" data-a="bull">Bull<span class="key">L</span></button><button class="a on" data-a="switch">Switch<span class="key">E</span></button>`, 'Blocked: Swim / Rip / Bull (J K L) just as his hands come out: the lit move is the one that works', 'Blocked: hit the lit move as his hands come out'],
   retAir: [`<button class="a big on" data-a="fair">FAIR CATCH<span class="key">F</span></button>`, 'F (or the button) for a fair catch · or field it and run', 'Fair catch, or field it and run'],
   dAir: [`<button class="a on" data-a="switch">Switch<span class="key">E</span></button><button class="a big on" data-a="swat">SWAT<span class="key">F</span></button>`, 'Swat or jump the route', ''],

@@ -341,7 +341,8 @@ function crewFlag(f) {
   if (!ready || !crew.length || !lastPlay) return null;
   const los = lastPlay.losZ, nearLine = Math.abs(f.z - los) < 3.5;
   let best = null, bs = 1e9;
-  for (const o of crew) { if (o.flagOut || !o.vis && !o.p) continue; const d = Math.hypot(o.p.p.x - f.x, o.p.p.z - f.z), bias = nearLine ? (o.role === 'DJ' || o.role === 'LJ' || o.role === 'U' ? -4 : o.role === 'R' ? -1 : 2) : (o.role === 'SJ' || o.role === 'FJ' || o.role === 'BJ' ? -3 : 0);
+  // a hidden man (off this shot, crew off) never throws one
+  for (const o of crew) { if (o.flagOut || !o.vis) continue; const d = Math.hypot(o.p.p.x - f.x, o.p.p.z - f.z), bias = nearLine ? (o.role === 'DJ' || o.role === 'LJ' || o.role === 'U' ? -4 : o.role === 'R' ? -1 : 2) : (o.role === 'SJ' || o.role === 'FJ' || o.role === 'BJ' ? -3 : 0);
     const s = d + bias; if (s < bs) { bs = s; best = o; } }
   if (!best) return null;
   best.flagOut = true; best.act = { k: 'throw', t0: T, dur: 0.62, at: { x: f.x, z: f.z } };

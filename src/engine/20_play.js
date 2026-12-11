@@ -3,7 +3,7 @@
 //  The offense always attacks +z. Line of scrimmage = losZ (meters from the offense's own goal line).
 // ============================================================
 (() => {
-const { G, DT, FIELD, latM, v2, len2, cl, lp, smooth, sstep, V3, add3, sub3, mul3, dot3, norm3, wrapAng, physFrom, Player, slewHeading, locomote, startFall, balance, gait, hitBody, bodyDynamics, bodyOverlap, quickCaps, poseBody, poseArms } = PHYS._;
+const { G, DT, FIELD, latM, v2, len2, cl, lp, smooth, sstep, V3, add3, sub3, mul3, dot3, norm3, wrapAng, physFrom, Player, slewHeading, locomote, startFall, tipOver, balance, gait, hitBody, bodyDynamics, bodyOverlap, quickCaps, poseBody, poseArms } = PHYS._;
 const OLS = { LT: 1, LG: 1, C: 1, RG: 1, RT: 1 };
 const HOLD_K = 0.82;     // carry security scale (stripCheck): sets the fumble rate
 // The levels: what the CPU side playing against you gets (CPU vs CPU and your own teammates always play at BASE, the old Pro).
@@ -258,7 +258,7 @@ class Play {
     if (!isFinite(inp.x) || !isFinite(inp.z)) { inp.x = 0; inp.z = 0; }
     if (Math.hypot(inp.x, inp.z) > 0.2) this.userTouched = true;
     for (const p of this.players) for (const k of ['jukeT', 'spinT', 'stiffT', 'truckT', 'lungeT', 'cooldown', 'disengageT', 'diveCd', 'moveCd', 'swatT', 'layT', 'shedCdU', 'sprintT']) if (p[k] > 0) p[k] = Math.max(0, p[k] - dt);
-    for (const p of this.players) if (p.layDir && !(p.layT > 0)) { if (p.upright()) { p.th = v2(p.layDir.x * 0.95, p.layDir.z * 0.95); p.om = v2(p.layDir.x * 2, p.layDir.z * 2); startFall(p, this); } p.layDir = null; }     // the layout ends on the turf
+    for (const p of this.players) if (p.layDir && !(p.layT > 0)) { if (p.upright()) { tipOver(p, p.layDir.x, p.layDir.z, 6); startFall(p, this); } p.layDir = null; }     // the layout ends on the turf
     for (const p of this.players) { if (p.jumpT > 0) { p.jumpT = Math.max(0, p.jumpT - dt); const u = 1 - p.jumpT / 0.52; p.jumpY = p.jumpT > 0 && p.upright() ? p.jumpH * 4 * u * (1 - u) : 0; } else p.jumpY = 0; }
     const c = this.carrier;
     if (this.phase === 'pre') { this.preStep(dt); }
@@ -413,7 +413,7 @@ class Play {
     this.kneel = R.kind === 'kickoff' ? land.z < -3 * YD : land.z < 0; this.letGo = R.kind === 'punt' && !this.kneel && land.z < 9 * YD;
     if (R.onside || R.squib) this.kneel = this.letGo = false;
     for (const p of this.O) if (p.wallD != null) p.wall = v2(lp(p.wallX, land.x, 0.35) * 0.8, land.z + p.wallD);
-    if (R.wait) { ret.p = v2(cl(land.x + this.gauss() * 1.2, -FIELD.halfW + 1, FIELD.halfW - 1), Math.min(land.z - 3 - this.r() * 2, ret.p.z)); this.resetFeet(ret); }
+    // (your kick: the returner runs under it from where he stood, no jump to the landing spot)
     this.ball = { state: 'air', p: V3(x0, y0, z0), v: V3((land.x - x0) / T, (yL - y0 + 0.5 * G * T * T) / T, (land.z - z0) / T), t: 0, T, land, target: ret, ret: true, rot: V3(0, 0, 0), spin: V3(0, 0, 0), from: v2(x0, z0), fromZ: z0 }; this.windUp(this.ball, 1);
     this.fx.push({ kind: 'snap' });
     if (PHYS.onEvent) PHYS.onEvent('kick', this, { kind: R.kind });
@@ -2117,7 +2117,7 @@ class Play {
       // nobody touched him (he slipped, or tripped over a teammate): he is not down until a defender touches him; otherwise he gets up
       if (!tk.length) { const n = this.foes(c).filter(d => d.upright() && Math.hypot(d.p.x - c.p.x, d.p.z - c.p.z) < 1.1); if (n.length) tk = n; else { c.canRise = true; c.riseDelay = 0.45; return; } }
       if (tk.length && c === this.qb && this.pass && !this.thrown && !this.qbRun && this.spotOf(c) < this.losZ) return this.endPlay('sack', `${tk.map(d => d.name).join(' and ')} sack the QB`, c, this.spotOf(c), { tacklers: tk });
-      if (tk.length) return this.endPlay('tackle', `${tk.map(d => d.name).join(' and ')} bring him down`, c, this.spotOf(c), { tacklers: tk });
+      if (tk.length) return this.endPlay('tackle', `${tk.map(d => d.name).join(' and ')} ${tk.length > 1 ? 'bring' : 'brings'} him down`, c, this.spotOf(c), { tacklers: tk });
       return this.endPlay('down', 'Down by contact', c, this.spotOf(c));
     }
     if (this.liveT > 25) return this.endPlay('tackle', 'Whistle', c, this.spotOf(c));
@@ -2147,7 +2147,7 @@ class Play {
       if (spotZ <= 0 && c && c.unit === 'O' && type !== 'td') { res.safety = true; res.clockStop = true; }
     }
     // everyone wrapped goes down with him; the scorer celebrates
-    for (const d of this.players) if (d.wrapped && c && (type === 'tackle' || type === 'sack' || type === 'down')) { if (d.upright()) { d.th = v2(c.th.x * 0.7, c.th.z * 0.7); d.om = v2(c.om.x * 0.8, c.om.z * 0.8); startFall(d); } }
+    for (const d of this.players) if (d.wrapped && c && (type === 'tackle' || type === 'sack' || type === 'down')) { if (d.upright()) { tipOver(d, c.th.x || d.fwd().x, c.th.z || d.fwd().z, 5); startFall(d); } }      // goes down with him: a quick swing, not a snapped-in tilt
     if ((type === 'td' || type === 'deftd') && c) c.celebrate = true;
     for (const p of this.players) p.canRise = true;
     res.stats = this.stats; res.perf = this.perf; res.events = this.events;
