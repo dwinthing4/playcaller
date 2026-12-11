@@ -17,7 +17,7 @@ await page.evaluate(([tod, wx]) => { if (tod || wx) R3D.venueOverride = Object.a
 for (let i = 0; i < 400; i++) { if (await page.evaluate(() => MATCH._G && MATCH._G.ready)) break; await page.waitForTimeout(250); }
 await page.click('#mKick').catch(() => { });
 await page.evaluate(() => { const d = R3D.draw; window.__want = []; window.__got = []; R3D.draw = function (...a) { const r = d.apply(this, a); const now = performance.now();
-  while (window.__want.length && now >= window.__want[0].t) { const w = window.__want.shift(); window.__got.push({ name: w.name, url: R3D._.renderer().domElement.toDataURL('image/jpeg', 0.88) }); } return r; }; });
+  while (window.__want.length && now >= window.__want[0].t) { const w = window.__want.shift(); window.__got.push({ name: w.name, url: (R3D._ && R3D._.renderer ? R3D._.renderer().domElement : document.querySelector('canvas')).toDataURL('image/jpeg', 0.88) }); } return r; }; });
 const save = async () => { const g = await page.evaluate(() => window.__got.splice(0)); for (const x of g) { const f = `${out}/${tag}_${which}${tod ? '_' + tod : ''}${wx ? '_' + wx : ''}_${x.name}.jpg`; fs.writeFileSync(f, Buffer.from(x.url.split(',')[1], 'base64')); console.log('saved', path.basename(f)); } };
 const grab = async (name, ms = 120) => { await page.evaluate(([n, ms]) => window.__want.push({ t: performance.now() + ms, name: n }), [name, ms]); await page.waitForTimeout(ms + 250); await save(); };
 const cam = c => page.evaluate(c => { R3D.camOverride = c; }, c);
