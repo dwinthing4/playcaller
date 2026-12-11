@@ -11,17 +11,22 @@ const NPL = +(process.argv[2] || 4), PHONE = process.argv[3] === 'phone', TAG = 
 const browser = await chromium.launch({ executablePath: path.join(os.homedir(), 'AppData/Local/ms-playwright/chromium-1248/chrome-win64/chrome.exe'), args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'] });
 const page = await (await browser.newContext({ viewport: PHONE ? { width: 390, height: 600 } : { width: 520, height: 390 } })).newPage(); const errs = [];
 page.on('pageerror', e => errs.push(e.message));
-await page.goto('file:///' + path.join(root, 'dist', 'playcaller.html').replace(/\\/g, '/')); await page.waitForTimeout(300);
-await page.evaluate(([off, phone]) => { NG.slot = 4; NG.qlen = 120; createLeague(); pickTeam(L.teams[2].id); if (phone) { try { localStorage.setItem('pc_phone', '1'); } catch (e) { } } startUserGame('watch'); if (off && PHYS.ANIM) PHYS.ANIM.off = true; }, [!!process.env.ANIM_OFF, PHONE]);
+page.setDefaultTimeout(180000);
 const stage = () => page.evaluate(() => MATCH._G && MATCH._G.stage);
-for (let i = 0; i < 300; i++) { if ((await stage()) === 'pre') break; await page.waitForTimeout(150); }
-await page.evaluate(() => { try { localStorage.setItem('pc_replay', 'off'); } catch (e) { } });
+// a fresh game for every play: once a play has been stepped by hand the match loop does not always hand over the next one
+let boots = 0;
+const boot = async () => {
+  await page.goto('file:///' + path.join(root, 'dist', 'playcaller.html').replace(/\\/g, '/'), { timeout: 180000 }); await page.waitForTimeout(300);
+  await page.evaluate(([off, phone, b]) => { NG.slot = 4; NG.qlen = 900; createLeague(); pickTeam(L.teams[(2 + b * 5) % L.teams.length].id); try { localStorage.setItem('pc_replay', 'off'); if (phone) localStorage.setItem('pc_phone', '1'); } catch (e) { } startUserGame('watch'); if (off && PHYS.ANIM) PHYS.ANIM.off = true; }, [!!process.env.ANIM_OFF, PHONE, boots++]);
+  for (let i = 0; i < 300; i++) { if ((await stage()) === 'pre') break; await page.waitForTimeout(150); }
+  await page.evaluate(() => { window._capLast = null; });
+};
 const hideUI = () => page.evaluate(() => { const cv = document.getElementById('gl'); for (const el of document.body.querySelectorAll('*')) if (el !== cv && !el.contains(cv)) el.style.visibility = 'hidden'; });
 // follow a player: camera from the side he is not facing away from, at hip height
 const shoot = async (who, opts = {}) => {
   const info = await page.evaluate(([who, o]) => {
     const pl = MATCH._G.play; let p = null;
-    if (who === 'qb') p = pl.qb; else if (who === 'carrier') p = pl.carrier || (pl.ball && pl.ball.target) || pl.qb; else if (who === 'target') p = (pl.ball && pl.ball.target) || pl.carrier || pl.qb; else if (who === 'mesh') p = pl.qb;
+    if (who === 'qb') p = pl.qb; else if (who === 'carrier') p = pl.carrier || (pl.ball && pl.ball.target) || pl.qb; else if (who === 'target') p = (pl.ball && pl.ball.target) || pl.carrier || pl.qb; else if (who === 'mesh') p = pl.qb; else if (who === 'dead') { let bd = 1e9; const B = pl.ball.p; for (const q of pl.players) { const d = Math.hypot(q.p.x - B.x, q.p.z - B.z); if (d < bd) { bd = d; p = q; } } }
     if (!p) return null; const J = pl.poses[p.id]; if (!J) return null;
     let cx = J.pelvis.x, cz = J.pelvis.z; if (who === 'mesh') { const rb = pl.O.find(q => q.role === 'rb') || pl.carrier; if (rb && rb !== p) { cx = (cx + rb.p.x) / 2; cz = (cz + rb.p.z) / 2; } }
     // from his sideline side (fewer bodies in the way), a little downfield of him (o.a: angle off the perpendicular, + = downfield)
@@ -29,7 +34,7 @@ const shoot = async (who, opts = {}) => {
     const px = cx + Math.cos(a) * d * side, pz = cz + Math.sin(a) * d;
     R3D.camOverride = { pos: [px, o.h || 1.9, pz], look: [cx, 0.95, cz], fov: o.fov || 42 };
     const ak = p.an && p.an.cur ? p.an.cur.k : '-', sp = Math.hypot(p.vel.x, p.vel.z);
-    return `${p.label} ${p.bal} ${ak} v${sp.toFixed(1)} t${pl.liveT.toFixed(2)}`;
+    return `${p.label} ${p.bal} ${ak} v${sp.toFixed(1)} t${(pl.liveT + (pl.deadT || 0)).toFixed(2)}`;
   }, [who, opts]);
   await page.waitForTimeout(60);
   const buf = await page.screenshot({ type: 'jpeg', quality: 80 });
@@ -42,11 +47,13 @@ const sheet = async (frames, name, cols = 5) => {
   await p2.screenshot({ path: path.join(out, name), fullPage: true }); await p2.close();
 };
 const step = (n) => page.evaluate(n => { const pl = MATCH._G.play; for (let i = 0; i < n; i++) pl.step(PHYS.DT); }, n);
-for (let k = 0; k < NPL; k++) {
+let needBoot = true, tries = 0;
+for (let k = 0; k < NPL && tries++ < NPL * 4; k++) {
+  if (needBoot) { await boot(); needBoot = false; }
   for (let i = 0; i < 400; i++) { if (await page.evaluate(() => MATCH._G && MATCH._G.stage === 'pre' && MATCH._G.play && MATCH._G.play !== window._capLast && MATCH._G.play.phase === 'pre')) break; await page.waitForTimeout(100); }
   await page.evaluate(() => { MATCH._G.paused = true; window._capLast = MATCH._G.play; }); await hideUI(); await page.waitForTimeout(100);
   const kind = await page.evaluate(() => { const pl = MATCH._G.play; return pl.ret ? 'ret' : pl.pass ? 'pass' : 'run'; });
-  if (kind === 'ret') { await page.evaluate(() => { R3D.camOverride = null; MATCH._G.paused = false; }); await page.waitForTimeout(3000); k--; continue; }
+  if (kind === 'ret') { await page.evaluate(() => { R3D.camOverride = null; MATCH._G.paused = false; }); await page.waitForTimeout(3000); k--; continue; }   // the match goes on to the scrimmage play
   const pre = [], live = [], dead = [];
   // pre-snap: the line getting set, the QB's look and point
   await page.evaluate(() => { window._capSide = 0; });
@@ -63,13 +70,13 @@ for (let k = 0; k < NPL; k++) {
     await step(9);
   }
   await page.evaluate(() => { window._capSide = 0; });
-  if (live.length < 4) { console.log(`play ${k}: ${kind} ended at the snap (spike / kneel / pre-snap flag), skipped`); await page.evaluate(() => { R3D.camOverride = null; MATCH._G.paused = false; }); k--; continue; }
-  for (let i = 0; i < 20; i++) { dead.push(await shoot('carrier', { d: 6.5, fov: 46, h: 2.4 })); await step(12); }
+  if (live.length < 4) { const why = await page.evaluate(() => { const G = MATCH._G, pl = G.play; return JSON.stringify({ stage: G.stage, ph: pl.phase, res: pl.result && pl.result.type, liveT: +pl.liveT.toFixed(2), q: G.q, clock: G.clock && +(+G.clock).toFixed(0), down: G.down }); });
+    console.log(`play ${k}: ${kind} ended at the snap (spike / kneel / pre-snap flag), skipped ${why}`); needBoot = true; k--; continue; }
+  for (let i = 0; i < 20; i++) { dead.push(await shoot('dead', { d: 6.5, fov: 46, h: 2.4 })); await step(12); }
   await sheet(pre, `sheet_${TAG}_${k}_pre.png`, 4);
   for (let s = 0; s * 20 < live.length; s++) await sheet(live.slice(s * 20, s * 20 + 20), `sheet_${TAG}_${k}_live${s}.png`);
   await sheet(dead, `sheet_${TAG}_${k}_dead.png`);
   console.log(`play ${k}: ${kind}  ${live.length} live frames`);
-  await page.evaluate(() => { R3D.camOverride = null; MATCH._G.paused = false; });
-  await page.waitForTimeout(500);
+  needBoot = true;
 }
 await browser.close(); console.log(errs.length ? errs.join('\n') : 'ok');
