@@ -655,7 +655,7 @@ class Play {
       const w = (R - dd) / R;
       if (dz < 0.7 && Math.abs(dx) > 0.9) up += w;                                         // the edge closing from outside / behind: climb
       else { face += w; side -= (Math.sign(dx) || (q.p.x > this.ballX ? -1 : 1)) * w; } }     // in his face: slide away from him
-    let vx = cl(side * 5, -3.2, 3.2) * feel, vz = Math.min(3, up * 4.5) * feel - Math.min(0.8, face * 0.8);
+    let vx = cl(side * 3, -2, 2) * feel, vz = Math.min(1.8, up * 3) * feel - Math.min(0.6, face * 0.6);     // (a feel, not an escape: sacks stay near 6-7% of dropbacks)
     if ((q.p.x - this.ballX) * Math.sign(vx) > 3.6) vx *= 0.2;                                // the tackle box
     if (vz > 0 && q.p.z > this.losZ - 2) vz = 0; if (vz < 0 && q.p.z < this.losZ - (this.qbSetZ || 6) - 1.2) vz = 0;
     return { v: v2(vx, vz), hot: up + face > 0.3 };
