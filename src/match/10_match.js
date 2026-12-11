@@ -1170,7 +1170,7 @@ function slingTouch() { if (keys.has('ShiftLeft') || keys.has('ShiftRight')) ret
 function slingSpot(pl) { const q = pl.qb; return { x: q.p.x + sling.wx * sling.dist, z: q.p.z + sling.wz * sling.dist }; }
 function slingEnd(release) {
   if (sling.id == null && !sling.mode) return; const pl = G && G.play;
-  if (release && sling.mode === 'aim' && pl && pl.canThrow()) { const L = slingSpot(pl), flick = sling.v > 0.55 && performance.now() - (sling.mt || 0) < 90; pl.throwSpot(L.x, L.z, flick ? 0.05 : slingTouch()); }
+  if (release && sling.mode === 'aim' && pl && pl.canThrow()) { const L = slingSpot(pl), flick = sling.v > 0.55 && performance.now() - (sling.mt || 0) < 120; pl.throwSpot(L.x, L.z, flick ? 0.05 : slingTouch()); }
   if (sling.mode === 'run') { stick.x = stick.y = 0; stick.spr = false; if (stick.id == null) el.stick.classList.remove('show'); }
   sling.id = null; sling.mode = null; sling.v = 0; sling.mt = sling.lt = 0; if (pl) pl.aimAt = null;
 }

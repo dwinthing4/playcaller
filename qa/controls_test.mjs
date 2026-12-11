@@ -99,8 +99,7 @@ while (guard++ < 500 && !(did.pass1 && did.run1 && did.joy && did.def && did.pan
         did.joy = true; await wait(2500); continue;
       }
       if (!did.flick) {     // a quick flick: a bullet
-        const sx = vw * 0.55, sy = vh * 0.45; await page.mouse.move(sx, sy); await page.mouse.down(); await page.mouse.move(sx - 10, sy + 60, { steps: 2 }); await page.mouse.move(sx - 20, sy + 130, { steps: 2 });
-        const could = await page.evaluate(() => MATCH._G.play.canThrow()); await page.mouse.up(); await wait(120);
+        const sx = vw * 0.55, sy = vh * 0.45, could = await page.evaluate(() => MATCH._G.play.canThrow()); await page.mouse.move(sx, sy); await page.mouse.down(); await page.mouse.move(sx - 10, sy + 60, { steps: 2 }); await page.mouse.move(sx - 20, sy + 130, { steps: 2 }); await page.mouse.up(); await wait(120);     // (no round trip between the last move and the release: that is the flick)
         if (could) { const t = await touchNow(); check(t != null && t < 0.15, `a flick throws a bullet (touch ${t})`); } did.flick = could; await wait(2500); continue;
       }
       if (!did.lob) {     // hold the aim still: the arc rises into a lob
