@@ -312,6 +312,7 @@ function pickAct(p, g, S) {
 }
 
 // ---------- the gaze ----------
+const WS = [0, 0, 0, 0, 0];
 const GZP = { x: 0, y: 0, z: 0 }, GZ = (x, y, z) => { GZP.x = x; GZP.y = y; GZP.z = z; return GZP; };     // read right away by update()
 // world point he looks at: p.eyes / p.eyesOn (the AI), the ball in the air for anyone near it, a defender on the carrier,
 // the passer on his target, the carrier ahead of him, pre-snap QB scanning the defense, else the ball
@@ -354,7 +355,7 @@ function update(p, g, dt) {
   let ix = 0; while (ix < 3 && es > AN[ix + 1]) ix++; const fr = cl((es - AN[ix]) / (AN[ix + 1] - AN[ix]), 0, 1);
   const ready = up && p.unit !== g.offUnit && p.crouch > 0.28 && sp < 4.5 ? 1 : 0;
   if (wFwd > 0) {
-    const ws = [0, 0, 0, 0, 0]; ws[ix] = 1 - fr; ws[ix + 1] = fr;
+    const ws = WS; ws.fill(0); ws[ix] = 1 - fr; ws[ix + 1] = fr;
     for (let i = 0; i < 5; i++) if (ws[i] > 1e-3) addClip(lo, lw, CL[ready && i < 2 ? 'ready' : CK[i]], ph, wFwd * ws[i], false);
   }
   if (wBack > 0) addClip(lo, lw, CL.back, ph, wBack, false);
