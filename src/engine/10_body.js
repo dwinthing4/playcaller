@@ -91,7 +91,7 @@ class Player {
 const TURN_D = +(globalThis.TURN_D ?? 0.2);
 // Facing turns: at full speed a man cannot whip his body around the way he can standing; agile players lose less of it
 function slewHeading(p, target, rate, dt) {
-  const d = wrapAng(target - p.heading), vm = p.vmax || 9, sp = p.vel ? Math.hypot(p.vel.x, p.vel.z) : 0, agi = p.A ? p.A.agi : 70;
+  const d = wrapAng(target - p.heading), vm = p.vmax || 9, sp = p.vel ? Math.hypot(p.vel.x, p.vel.z) : 0, agi = p.A && p.A.agi != null ? p.A.agi : 70;
   const k = sp > 3 ? 1 - 0.45 * Math.min(1, (sp / vm) ** 2) * cl(1.3 - agi / 100, 0.25, 0.8) : 1;
   p.heading = wrapAng(p.heading + cl(d, -rate * k * dt, rate * k * dt));
 }
@@ -108,7 +108,7 @@ function locomote(p, desired, dt, env, opts = {}) {
   if (sp > 0.3) { dx = p.vel.x / sp; dz = p.vel.z / sp; }
   else { const m = Math.hypot(ax, az); if (m > 1e-6) { dx = ax / m; dz = az / m; } else { const f = p.fwd(); dx = f.x; dz = f.z; } }
   let par = ax * dx + az * dz; let px = ax - par * dx, pz = az - par * dz;
-  const agi = p.A ? p.A.agi : 70, vr = Math.min(1, sp / (p.vmax || 9));
+  const agi = p.A && p.A.agi != null ? p.A.agi : 70, vr = Math.min(1, sp / (p.vmax || 9));
   // a sharp cut at speed is a plant: the outside foot digs in, he sheds speed and turns, and he cannot drive out of it until
   // the plant is done (shorter for agile players). p.plantT / p.plantSide also tell the animation which foot.
   if (!opts.lunge && p.upright() && sp > 4 && (p.plantT || 0) <= 0 && par < -0.35 * sp / tau) { const dm = Math.hypot(desired.x, desired.z);

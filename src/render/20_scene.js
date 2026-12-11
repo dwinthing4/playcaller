@@ -410,7 +410,7 @@ function setBodyKit(mat, kit, KS, D, hsh, line, pos, P, spat) {
   let ps = F(kit.pstripe || kit.jersey || '#7a7a7a'); if (Math.abs(lum(ps) - lum(pants)) < 0.1) ps = [tr, jer, t2].find(c => Math.abs(lum(c) - lum(pants)) > 0.2) || ps;
   const sockC = F(kit.socks || kit.jersey || '#7a7a7a'), sockS = [tr, '#e2ded5', t2, jer].find(c => Math.abs(lum(c) - lum(sockC)) > 0.2) || tr;
   for (const i of [1, 2, 3, 5, 6, 8, 9, 11, 13, 14, 15, 17, 18, 19]) u[i].set(0, 0, 0, 0);
-  V(0, 0, 0, 0, 0); V(4, 0, 0, 0, 0); V(7, 0, 0, 0, 0); V(10, 0.88, D.chestW, D.armpit, 0);
+  V(0, 0, 0, 0, 0); V(4, 0, 0, 0, 0); V(7, 0, 0, 0, 0); V(10, 0.88, D.chestW, D.armpit, 0); if (u[35]) { V(34, 0, 0, 0, 0); V(35, 0, 0, 0, 0); }      // no officials' stripes on a player's kit
   // jersey: sleeve bands (around a distance above the hem), shoulder loops, yoke, side panels
   switch (KS.jstyle) {
     case 'stripes': V(0, 0.042, 0.009, 0.025, 0.025); C(2, tr); break;

@@ -30,7 +30,7 @@ const G0 = () => (typeof MATCH !== 'undefined' ? MATCH._G : null);
 // ---------------- the people ----------------
 function person(role, i, rp) {
   const ht = rp.ht, p = new PX.Player({ id: 'crew' + i, pid: null, rp: null, unit: 'X', slot: role, posName: 'REF', role: 'ref', x: 0, z: 0, heading: 0, mass: rp.wt * 0.4536, size: ht / 73,
-    vmax: role === 'chain' ? 5 : 7.7, a0: 6.6, cut: 0.95, strength: 1.2, balCarry: 1, grip: 3000, hands: 0.5, arm: 15, accu: 0.5, A: {}, tr: [] });
+    vmax: role === 'chain' ? 5 : 7.7, a0: 6.6, cut: 0.95, strength: 1.2, balCarry: 1, grip: 3000, hands: 0.5, arm: 15, accu: 0.5, A: { agi: 70, spd: 60, acc: 60, str: 60 }, tr: [] });
   p.crouch = p.crouchT = 0.06; p.stance = false; p.stK = 0;
   return { role, i, p, rig: M.crewRig(rp), act: null, queue: [], eyes: { x: 0, z: 30 }, tgt: null, home: null, flagOut: false, vis: true, J: null };
 }
@@ -326,6 +326,7 @@ function crewStep(play, dt, opts) {
 function newPlay(play) {
   lastPlay = play; D = null; K = null; const S = spotsFor(play), m = !play.players.length ? 'ko' : play.kick ? 'kick' : play.ret ? 'ret' : 'scrim';
   for (const o of crew) { const s = S[o.role]; o.home = s; o.spotted = false; o.tgt = { x: s.x, z: s.z, v: 2.6, face: s.face };
+    if (!Number.isFinite(o.p.p.x) || !Number.isFinite(o.p.p.z) || !Number.isFinite(o.p.vel.x)) { o.pen = null; place(o, s.x, s.z, s.face); }      // never let a bad frame lose a man for the rest of the game
     if (o.pen) continue;      // the referee finishes announcing the last play's penalty, then walks back
     o.act = null; o.queue.length = 0;
     const far = Math.hypot(o.p.p.x - s.x, o.p.p.z - s.z) > 7 || m !== mode || !o.vis; if (far) place(o, s.x, s.z, s.face); }
