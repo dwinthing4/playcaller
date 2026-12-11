@@ -34,6 +34,8 @@ const UK_N = { body: 36, helm: 5, head: 1, gear: 1 };
 const SOIL = { value: [new THREE.Vector4(0.42, 0.3, 0.19, 1), new THREE.Vector4(0.3, 0.42, 0.16, 0), new THREE.Vector4(0.07, 0.05, 0.03, 0.7)] };
 // the crowd: x = time, y = how loud it is (0 quiet .. 1 on its feet); the stands bob and the team areas jump (25_officials.js drives it from the play)
 const CROWDU = { value: new THREE.Vector2(0, 0) };
+// rim light on the players (set per venue in applyAtmo): the sky behind them wraps the edges, so a body reads against the grass
+const RIMU = { value: new THREE.Color(0.12, 0.13, 0.15) };
 const GLSL_FN = `
 float pcLine(float d, float w) { float fw = fwidth(d) + 1e-6; return clamp((w - abs(d)) / fw + 0.5, 0.0, 1.0) * clamp(2.0 * w / fw, 0.0, 1.0); }
 vec3 pcBand(vec3 base, float d, vec3 w, vec4 c1, vec4 c2, vec4 c3, float m) {
@@ -98,7 +100,8 @@ pcC = mix(pcC, pcC * mix(pcSoil[0].rgb, pcSoil[1].rgb, gm) + mix(pcSoil[2].rgb, 
 pcC *= 1.0 - pcSoil[1].w * (0.2 * pcFab + 0.06 * pcSkin) * (0.7 + 0.3 * fx.a);
 diffuseColor.rgb *= pcC;
 float pcR = mix(mix(clamp(vMat.x * (0.9 + 0.2 * fx.a) + dm * 0.15, 0.25, 1.0), 0.5, beltM), 0.64, dcA * 0.5) * (1.0 - pcSoil[1].w * (0.38 * pcFab + 0.25 * pcSkin));
-float pcHm = 0.0015 * (pcKnit * fx.r + pcTwill * fx.g) + 0.0009 * pcRib * fx.b + 0.0009 * dcA - 0.0008 * clamp(seam, 0.0, 1.0) - 0.0003 * clamp(stitch, 0.0, 1.0) + pcSkin * (0.00025 * fx.a + 0.00006 * fx.r) + 0.0002 * dm * fx.g;
+pcR *= 1.0 - 0.2 * pcSkin;
+float pcHm = 0.0034 * (pcKnit * fx.r + pcTwill * fx.g) + 0.0009 * pcRib * fx.b + 0.0009 * dcA - 0.0008 * clamp(seam, 0.0, 1.0) - 0.0003 * clamp(stitch, 0.0, 1.0) + pcSkin * (0.00025 * fx.a + 0.00006 * fx.r) + 0.0002 * dm * fx.g;
 float pcAO = vDuv.w, pcAOd = 0.6, pcSheen = 0.34 * pcKnit + 0.22 * pcTwill + 0.28 * pcRib + 0.08 * pcSkin;
 `;
 // helmet shell: crisp stripes over the crown, team logo, paint finish (roughness / metal flake from the material) and game scuffs
@@ -121,7 +124,7 @@ float pcSkin = clamp(vPal.w, 0.0, 1.0);
 vec4 fx = pcTri(vRest * 10.0, vRN);
 float fl = (1.0 - smoothstep(0.008, 0.03, length(vec2(abs(vRest.x) - 0.045, vRest.y + 0.03)))) * 0.8 + (1.0 - smoothstep(0.004, 0.02, length(vec2(vRest.x, vRest.y + 0.03)))) * step(0.09, vRest.z);
 diffuseColor.rgb *= vPal.rgb * (1.0 + (fx.a - 0.5) * 0.16 * pcSkin + (fx.g - 0.5) * 0.04 * pcSkin) * mix(vec3(1.0), mix(vec3(1.04, 0.985, 0.97), vec3(0.975, 1.0, 1.025), fx.a) * mix(vec3(1.0), vec3(1.07, 0.92, 0.9), fl), pcSkin);
-float pcR = mix(0.42, clamp(roughness * (0.86 + 0.28 * fx.a), 0.3, 0.9), pcSkin), pcHm = pcSkin * (0.00015 * fx.a + 0.00005 * fx.r), pcSheen = 0.1 * pcSkin;
+float pcR = mix(0.42, clamp(roughness * (0.72 + 0.28 * fx.a), 0.26, 0.9), pcSkin), pcHm = pcSkin * (0.00015 * fx.a + 0.00005 * fx.r), pcSheen = 0.1 * pcSkin;
 // the face sits inside the helmet: darker under the brim, toward the jaw pads and deeper in
 float pcAO = (1.0 - 0.62 * smoothstep(-0.045, 0.035, vRest.y)) * (1.0 - 0.45 * smoothstep(0.045, 0.08, abs(vRest.x))) * mix(0.5, 1.0, smoothstep(0.02, 0.085, vRest.z)), pcAOd = 0.92;
 // uK[0].x = 1: an official's face in the open, only the cap brim and the jaw shade it
@@ -138,14 +141,14 @@ function palMat(nSlots, kind, opts, variant = 'gear') {
   m.userData.pal = Array.from({ length: nSlots }, () => new THREE.Vector4(1, 1, 1, 0)); m.userData.pmat = Array.from({ length: nSlots }, () => new THREE.Vector4(0.6, 0, 0, 0));
   m.userData.uK = Array.from({ length: nK }, () => new THREE.Vector4()); m.userData.decal = null; m.userData.n = nSlots;
   m.onBeforeCompile = sh => {
-    sh.uniforms.pal = { value: m.userData.pal }; sh.uniforms.decalMap = { value: m.userData.decal || BLANK }; sh.uniforms.fabTex = { value: fabricTex() }; sh.uniforms.uK = { value: m.userData.uK };
+    sh.uniforms.pal = { value: m.userData.pal }; sh.uniforms.decalMap = { value: m.userData.decal || BLANK }; sh.uniforms.fabTex = { value: fabricTex() }; sh.uniforms.uK = { value: m.userData.uK }; sh.uniforms.pcRimC = RIMU;
     if (body) { sh.uniforms.pmat = { value: m.userData.pmat }; sh.uniforms.pcSoil = SOIL; }
     let attrs = '', sumv = '', summ = ''; for (let a = 0; a < nA; a++) { attrs += `attribute vec4 w${a};\n`; for (let c = 0; c < 4; c++) { const i = a * 4 + c; if (i < nSlots) { const w = `w${a}.${'xyzw'[c]}`; sumv += `${sumv ? '+' : ''}${w}*pal[${i}]`; summ += `${summ ? '+' : ''}${w}*pmat[${i}]`; } } }
     const vary = `varying vec4 vPal;\nvarying vec4 vDuv;\nvarying vec3 vRest;\nvarying vec3 vRN;\n${body ? 'varying vec4 vMat;\nvarying vec4 vDz;\n' : ''}`;
     sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>\n${attrs}attribute vec4 duv;\n${body ? 'attribute vec4 dz;\nuniform vec4 pmat[' + nSlots + '];\n' : ''}uniform vec4 pal[${nSlots}];\n${vary}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\nvPal=${sumv};vDuv=duv;vRest=position;vRN=normal;${body ? `vMat=${summ};vDz=dz;` : ''}`);
     const frag = body ? FRAG_BODY : variant === 'helm' ? FRAG_HELM : variant === 'head' ? FRAG_HEAD : FRAG_GEAR;
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\nuniform sampler2D decalMap;\nuniform sampler2D fabTex;\nuniform vec4 uK[${nK}];\n${body ? 'uniform vec4 pcSoil[3];\n' : ''}${vary}${GLSL_FN}`)
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\nuniform sampler2D decalMap;\nuniform vec3 pcRimC;\nuniform sampler2D fabTex;\nuniform vec4 uK[${nK}];\n${body ? 'uniform vec4 pcSoil[3];\n' : ''}${vary}${GLSL_FN}`)
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + frag)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = pcR;')
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = pcPerturb(-vViewPosition, normal, vec2(dFdx(pcHm), dFdy(pcHm)), faceDirection);')
@@ -153,10 +156,12 @@ function palMat(nSlots, kind, opts, variant = 'gear') {
 { float nv = clamp(dot(normal, normalize(vViewPosition)), 0.0, 1.0), rim = (1.0 - nv) * (1.0 - nv) * (1.0 - nv);
   vec3 aoT = mix(vec3(pcAO), pow(vec3(pcAO), vec3(0.72, 1.06, 1.22)), pcSkin);
   reflectedLight.indirectDiffuse *= aoT; reflectedLight.indirectSpecular *= pcAO; reflectedLight.directDiffuse *= mix(vec3(1.0), aoT, pcAOd); reflectedLight.directSpecular *= mix(1.0, pcAO, pcAOd);
-  reflectedLight.directDiffuse += (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) * rim * pcSheen; }`);
+  reflectedLight.directDiffuse += (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) * rim * pcSheen;
+  float upw = clamp(dot(normal, normalize((viewMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz)) * 0.5 + 0.5, 0.0, 1.0);
+  reflectedLight.directSpecular += pcRimC * pow(1.0 - nv, 2.5) * (0.3 + 0.7 * upw) * pcAO; }`);
     m.userData.shader = sh;
   };
-  m.customProgramCacheKey = () => 'pc3' + nSlots + kind + variant + (opts.skinning ? 's' : '');
+  m.customProgramCacheKey = () => 'pc4' + nSlots + kind + variant + (opts.skinning ? 's' : '');
   return m;
 }
 let BLANK = null;
@@ -629,11 +634,11 @@ function speckle() {   // paint knock-out: grass blades poking through painted l
 // The canvas holds the ground colour, the wear and the paint. The mowing pattern, the blade grain and the turf infill are added by
 // the field shader (procedural, so they stay crisp up close and the stripes catch the light differently as the camera turns).
 const GRASS = [   // sRGB base / dry-worn / bare-dirt: muted, real-world greens
-  { base: '#365025', dry: '#655e39', dirt: '#4e402d' },
-  { base: '#304c24', dry: '#5b5938', dirt: '#483d2e' },
-  { base: '#2d4a2a', dry: '#57583b', dirt: '#433b2f' },
-  { base: '#3b5227', dry: '#6d643e', dirt: '#53442d' }];
-const TURF = { base: '#24472a', dry: '#2b4f2f', dirt: '#1a1c1b' };
+  { base: '#33561f', dry: '#655e39', dirt: '#4e402d' },
+  { base: '#2d5220', dry: '#5b5938', dirt: '#483d2e' },
+  { base: '#2a5026', dry: '#57583b', dirt: '#433b2f' },
+  { base: '#385a20', dry: '#6d643e', dirt: '#53442d' }];
+const TURF = { base: '#214d29', dry: '#2b4f2f', dirt: '#1a1c1b' };
 function fieldTexture(home, view) {
   const v = VEN.v, at = VEN.at, key = home.id + '_' + view + '_' + FIELD.halfW.toFixed(2) + '_' + VEN.sig; if (cache.fieldTex[key]) return cache.fieldTex[key];
   const W0 = coarse ? 1024 : 1536, Wt = Math.round(W0 * (FIELD.wk || 1)), Ht = W0 * 2.25, s = W0 / 1024, ppy = Ht / 120;
@@ -747,11 +752,13 @@ float pcPw = 0.0;
   ${field ? `vec2 fy = vec2( ( vUv.x - 0.5 ) * 53.333 * uK, 110.0 - 120.0 * vUv.y ); float m = 0.0;
   if ( uMow.x > 0.5 ) { if ( uMow.x < 1.5 ) m = sqw( fy.y / 5.0 ); else if ( uMow.x < 2.5 ) m = sqw( fy.y / 10.0 ); else if ( uMow.x < 3.5 ) m = sqw( fy.y / 5.0 ) * sqw( fy.x / 5.3333 ); else if ( uMow.x < 4.5 ) m = sqw( ( fy.x + fy.y ) / 7.07 ) * sqw( ( fy.x - fy.y ) / 7.07 ); else m = sqw( fy.x / 4.4444 ); }
   vec2 vd = normalize( fy * 0.9144 - cameraPosition.xz + vec2( 0.001 ) );
-  diffuseColor.rgb *= 1.0 + m * uMow.y * mix( 1.0, uMow.x > 4.5 ? vd.y : vd.x, uMow.z );` : kind === 'apron' ? `vec2 ap = vec2( ( vUv.x - 0.5 ) * 420.0, ( 0.5 - vUv.y ) * 520.0 ); float dd = length( max( abs( ap ) - vec2( 52.0, 82.0 ), 0.0 ) );
+  diffuseColor.rgb *= 1.0 + m * uMow.y * mix( 1.0, uMow.x > 4.5 ? vd.y : vd.x, uMow.z );
+  { vec3 wp3 = vec3( fy.x * 0.9144, 0.0, fy.y * 0.9144 ); float gz = clamp( cameraPosition.y / max( length( cameraPosition - wp3 ), 1e-3 ), 0.0, 1.0 );
+    diffuseColor.rgb *= 1.0 + 0.2 * pow( 1.0 - gz, 3.0 ) * ( 1.0 - 0.5 * uMow.w ); }` : kind === 'apron' ? `vec2 ap = vec2( ( vUv.x - 0.5 ) * 420.0, ( 0.5 - vUv.y ) * 520.0 ); float dd = length( max( abs( ap ) - vec2( 52.0, 82.0 ), 0.0 ) );
   diffuseColor.rgb *= mix( 1.0, 0.1 + 0.9 * exp( -dd / 26.0 ), uMow.y );` : ''}
 }
 #endif`); };
-  m.customProgramCacheKey = () => 'ground4|' + rx + '|' + ry + '|' + kind;
+  m.customProgramCacheKey = () => 'ground5|' + rx + '|' + ry + '|' + kind;
 }
 // ---------------- sky, clouds, environment light ----------------
 function makeSky() {
@@ -1236,13 +1243,13 @@ function setWeather(kind) {
 // Under stadium lights at night there are four faint ones, one away from each light tower. One instanced draw for all of them.
 const BLOB = { mesh: null, n: 0, max: 260, night: false }, _bP = new THREE.Vector3(), _bQ = new THREE.Quaternion(), _bS = new THREE.Vector3(), _bM = new THREE.Matrix4(), _bY = new THREE.Vector3(0, 1, 0);
 function blobInit() {
-  const c = mkCv(64, 64), x = c.getContext('2d'), g = x.createRadialGradient(32, 32, 0, 32, 32, 31); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.45, 'rgba(255,255,255,0.6)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64);
+  const c = mkCv(64, 64), x = c.getContext('2d'), g = x.createRadialGradient(32, 32, 0, 32, 32, 31); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.22, 'rgba(255,255,255,0.78)'); g.addColorStop(0.55, 'rgba(255,255,255,0.3)'); g.addColorStop(0.8, 'rgba(255,255,255,0.08)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64);
   const geo = new THREE.PlaneGeometry(1, 1); geo.rotateX(-Math.PI / 2);
   const m = new THREE.MeshBasicMaterial({ color: 0x000000, alphaMap: canvasTex(c, false), transparent: true, opacity: 0.42, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   BLOB.mesh = new THREE.InstancedMesh(geo, m, BLOB.max); BLOB.mesh.frustumCulled = false; BLOB.mesh.renderOrder = 1; BLOB.mesh.count = 0; scene.add(BLOB.mesh);
 }
 function blobAdd(x, z, ang, l, w) {
-  if (BLOB.n >= BLOB.max) return; _bP.set(x, 0.016, z); _bQ.setFromAxisAngle(_bY, ang); _bS.set(w, 1, l); BLOB.mesh.setMatrixAt(BLOB.n++, _bM.compose(_bP, _bQ, _bS));
+  if (BLOB.n >= BLOB.max) return; _bP.set(x, 0.016 + SHELL.y, z); _bQ.setFromAxisAngle(_bY, ang); _bS.set(w, 1, l); BLOB.mesh.setMatrixAt(BLOB.n++, _bM.compose(_bP, _bQ, _bS));
 }
 function blobBody(p, J) {
   if (!J || !BLOB.mesh) return; const pv = J.pelvis, hd = J.head, a = J.legs[0].ankle, b = J.legs[1].ankle, S = p.size || 1;
@@ -1252,6 +1259,65 @@ function blobBody(p, J) {
     const up = Math.max(0, Math.min(a.y, b.y) - 0.12); if (up > 0.05) { const k = 1 / (1 + up * 2.2); l *= k; w *= k; } }
   if (BLOB.night) { blobAdd(x, z, ang, l * 0.85, w * 0.85); for (let i = 0; i < 4; i++) { const t = Math.PI / 4 + i * Math.PI / 2, dx = Math.sin(t), dz = Math.cos(t); blobAdd(x + dx * 0.5 * S, z + dz * 0.5 * S, t, 1.15 * S, 0.42 * S); } }
   else blobAdd(x, z, ang, l, w);
+}
+// ---------------- grass blades: shells over the field round the camera ----------------
+// Close up a field is a lawn, not a carpet: N stacked copies of the field just above it, each cut down to the blades that reach that
+// high (a jittered grid of tapered, leaning blades; fine blades near the lens, tufts a little further out). The colour is the field's own
+// (same shader: paint, wear, mowing stripes, puddles), darker deep in the grass and lighter at the tips. Where a blade is smaller than
+// a pixel the layers shrink to nothing, so the long shots are the flat field as before. One draw call; off in the snow.
+const SHELL = { mesh: null, mat: null, U: null, P: 44, y: 0 };
+const SHELL_FRAG = (P) => `vec3 pcTip = vec3( 1.0 );
+{ float tf = mix( 1.0, 1.35, uTurf );
+  vec2 bA = vSW * 170.0 * tf, bB = mat2( 0.62, -0.78, 0.78, 0.62 ) * vSW * 193.0 * tf, bC = mat2( 0.92, 0.39, -0.39, 0.92 ) * vSW * 52.0 * tf;
+  float pA = length( fwidth( bA ) ), pC = length( fwidth( bC ) );
+  float edge = 1.0 - smoothstep( ${(P / 2 - 10).toFixed(1)}, ${(P / 2 - 1).toFixed(1)}, max( abs( vSW.x - uC.x ), abs( vSW.y - uC.y ) ) );
+  float lF = ( 1.0 - smoothstep( 0.22, 0.6, pA ) ) * edge, lC = ( 1.0 - smoothstep( 0.12, 0.34, pC ) ) * edge * 0.75;      // tufts only close in: further out they blur the paint
+  if ( vUv.x < 0.0 || vUv.x > 1.0 || vUv.y < 0.0 || vUv.y > 1.0 || vLay > max( lF, lC ) ) discard;
+  float hit = 0.0, hv = 0.5;
+  for ( int s = 0; s < 3; s++ ) {      // two fine grids at an angle to each other (no rows), and tufts
+    vec2 bp = s == 0 ? bA : s == 1 ? bB : bC; float lk = s == 2 ? lC : lF, bRad = s == 2 ? 0.26 : 0.2;
+    vec2 ci = floor( bp ), cf = fract( bp ) - 0.5;
+    vec3 h = fract( sin( vec3( dot( ci, vec2( 127.1, 311.7 ) ), dot( ci, vec2( 269.5, 183.3 ) ), dot( ci, vec2( 419.2, 371.9 ) ) ) + float( s ) * 1.7 ) * 43758.5453 );
+    float bh = ( 0.35 + 0.65 * h.x ) * lk, t = vLay / max( bh, 1e-3 );
+    vec2 c = ( h.yz - 0.5 ) * 0.34 + ( vec2( h.z, fract( h.y * 7.3 ) ) - 0.5 ) * 0.26 * t * t;      // rooted somewhere in its cell, leaning as it grows
+    float on = step( t, 1.0 ) * step( length( cf - c ), bRad * pow( max( 1.0 - t, 0.0 ), 0.4 ) + 0.02 );
+    if ( on > hit ) { hit = on; hv = h.x * 0.6 + h.y * 0.4; }
+  }
+  if ( hit < 0.5 ) discard;
+  pcTip = vec3( mix( 0.62 + 0.52 * vLay, 0.8 + 0.25 * vLay, uTurf ) * ( 0.86 + 0.28 * hv ) ) * mix( vec3( 1.0 ), vec3( 1.1, 1.03, 0.82 ), step( 0.86, hv ) * ( 1.0 - uTurf ) );      // the odd dry blade
+}
+`;
+function shellInit() {
+  const N = coarse ? 7 : 14, P = SHELL.P, base = new THREE.PlaneGeometry(P, P), nv = base.attributes.position.count;
+  const pos = new Float32Array(N * nv * 3), nor = new Float32Array(N * nv * 3), uv = new Float32Array(N * nv * 2), lay = new Float32Array(N * nv), idx = [];
+  for (let i = 0; i < N; i++) { pos.set(base.attributes.position.array, i * nv * 3); nor.set(base.attributes.normal.array, i * nv * 3); uv.set(base.attributes.uv.array, i * nv * 2); lay.fill((i + 1) / N, i * nv, (i + 1) * nv); for (const k of base.index.array) idx.push(k + i * nv); }
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nor, 3)); g.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); g.setAttribute('aLay', new THREE.BufferAttribute(lay, 1)); g.setIndex(idx);
+  const U = SHELL.U = { uFInv: { value: new THREE.Matrix4() }, uFS: { value: new THREE.Vector2(2 * FW.half0, 120 * YDm) }, uSH: { value: 0.04 }, uC: { value: new THREE.Vector2() }, uTurf: { value: 0 } };
+  const m = SHELL.mat = new THREE.MeshStandardMaterial({ roughness: 0.95, metalness: 0, envMapIntensity: 0.5 });
+  groundShader(m, fieldU, 24, 54, 'field'); const ob = m.onBeforeCompile;
+  m.onBeforeCompile = sh => { ob(sh); Object.assign(sh.uniforms, U);
+    sh.vertexShader = 'attribute float aLay;\nuniform mat4 uFInv;\nuniform vec2 uFS;\nuniform float uSH;\nvarying float vLay;\nvarying vec2 vSW;\n' + sh.vertexShader
+      .replace('#include <begin_vertex>', '#include <begin_vertex>\n\ttransformed.z += aLay * uSH;')
+      .replace('#include <fog_vertex>', '#include <fog_vertex>\n\t{ vec4 wq = modelMatrix * vec4( transformed, 1.0 ); vUv = ( uFInv * wq ).xy / uFS + 0.5; vSW = wq.xz; vLay = aLay; }');
+    sh.fragmentShader = 'uniform vec2 uC;\nuniform float uTurf;\nvarying float vLay;\nvarying vec2 vSW;\n' + sh.fragmentShader
+      .replace('void main() {', 'void main() {\n' + SHELL_FRAG(P)).replace('#include <map_fragment>', '#include <map_fragment>\n\tdiffuseColor.rgb *= pcTip;');
+  };
+  m.customProgramCacheKey = () => 'shell1|' + N;
+  const mesh = SHELL.mesh = new THREE.Mesh(g, m); mesh.rotation.x = -Math.PI / 2; mesh.receiveShadow = true; mesh.frustumCulled = false; mesh.visible = false; scene.add(mesh);
+}
+const _sD = new THREE.Vector3();
+function shellStep() {
+  const m = SHELL.mat, on = !!(fieldMat.map && VEN && VEN.at.weather !== 'snow' && !R3D.flatGrass);
+  SHELL.mesh.visible = on; SHELL.y = on ? SHELL.U.uSH.value + 0.006 : 0;
+  if (losLine) losLine.position.y = 0.012 + SHELL.y; if (fdLine) fdLine.position.y = 0.014 + SHELL.y;      // broadcast lines and contact shadows sit on top of the blades
+  if (!on) return;
+  if (m.map !== fieldMat.map) { m.map = fieldMat.map; m.needsUpdate = true; }
+  m.roughness = fieldMat.roughness; m.envMapIntensity = fieldMat.envMapIntensity;
+  const turf = VEN.v.surface === 'turf'; SHELL.U.uTurf.value = turf ? 1 : 0; SHELL.U.uSH.value = turf ? 0.022 : 0.036;
+  fieldMesh.updateMatrixWorld(); SHELL.U.uFInv.value.copy(fieldMesh.matrixWorld).invert();
+  camera.getWorldDirection(_sD); const fl = Math.hypot(_sD.x, _sD.z) || 1, ahead = Math.min(14, Math.max(4, camera.position.y * 1.2));      // the patch sits just ahead of the lens
+  const cx = camera.position.x + _sD.x / fl * ahead, cz = camera.position.z + _sD.z / fl * ahead;
+  SHELL.mesh.position.set(cx, 0.001, cz); SHELL.U.uC.value.set(cx, cz);
 }
 const flagsOn = []; let flagGeo = null, flagMat = null, flagRingG = null;
 function stepFlags(dt) {
@@ -1295,6 +1361,7 @@ function applyAtmo() {
   const { P, v, at } = VEN, wet = at.weather !== 'clear', sunny = at.tod === 'day' || at.tod === 'dusk';
   sun.color.set(at.tod === 'night' && !v.led ? 0xffe5c2 : P.sun); sun.intensity = P.sunI * (wet && sunny ? 0.45 : 1) * (at.tod === 'night' && !v.led ? 0.9 : 1);
   hemi.color.set(P.sky); hemi.groundColor.set(P.gnd); hemi.intensity = P.hemiI * (wet && sunny ? 1.6 : wet ? 1.15 : 1);
+  RIMU.value.copy(col(at.tod === 'night' || at.tod === 'dome' ? '#ffeedd' : P.sky)).multiplyScalar((at.tod === 'night' ? 0.2 : at.tod === 'dome' ? 0.16 : 0.28) * (wet ? 0.6 : 1));
   fillL.intensity = P.fill; fillL.position.set(-sunDir.x * 40, 30, -sunDir.z * 40 + 40);
   { const lights = at.tod === 'night' || at.tod === 'dome', soft = wet || at.tod === 'overcast' || at.tod === 'dome';
     BLOB.night = at.tod === 'night'; if (BLOB.mesh) BLOB.mesh.material.opacity = BLOB.night ? 0.15 :soft ? 0.5 : at.tod === 'dusk' ? 0.38 : 0.32;
@@ -1315,7 +1382,7 @@ function applyAtmo() {
 }
 function applyGround(home) {
   const { v, at } = VEN, turf = v.surface === 'turf';
-  fieldU.uMow.value.set(MOW_ID[v.mow] || 0, turf ? 0.075 : v.mow === 'diamond' || v.mow === 'checker' ? 0.1 : 0.12, turf ? 0 : 0.4, turf ? 1 : 0);
+  fieldU.uMow.value.set(MOW_ID[v.mow] || 0, turf ? 0.095 : v.mow === 'diamond' || v.mow === 'checker' ? 0.14 : 0.17, turf ? 0 : 0.3, turf ? 1 : 0);      // broadcast-strong stripes
   apronU.uMow.value.set(0, { night: 0.85, dusk: 0.25 }[at.tod] || 0, 0, turf ? 1 : 0); flatU.uMow.value.set(0, 0, 0, turf ? 1 : 0);
   fieldMat.roughness = at.weather === 'rain' ? 0.56 : turf ? 0.8 : 0.95; WET.value = at.weather === 'rain' ? (turf ? 0.75 : 1) : at.weather === 'snow' ? 0.3 : 0;fieldMat.envMapIntensity = at.weather === 'rain' ? 1.15 : turf ? 0.35 : 0.5;
   { // stains on the kits: what the ground is made of today, and how wet it is (SOIL / DIRTK, read by every body material and groundDirt)
@@ -1414,7 +1481,7 @@ const R = {
     const lm = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }), lace = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.008, 0.085), lm); lace.position.set(0, 0.084, 0); ballG.add(lace); scene.add(ballG);
     ringMat = new THREE.MeshBasicMaterial({ color: 0xf2c230, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide }); ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.78, 40), ringMat); ringMesh.rotation.x = -Math.PI / 2; ringMesh.visible = false; scene.add(ringMesh);
     tgtRing = new THREE.Mesh(new THREE.RingGeometry(0.75, 0.95, 40), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide })); tgtRing.rotation.x = -Math.PI / 2; tgtRing.visible = false; scene.add(tgtRing);
-    blobInit();
+    blobInit(); shellInit();
     { const dc = document.createElement('canvas'); dc.width = dc.height = 64; const x = dc.getContext('2d'); x.beginPath(); x.arc(32, 32, 22, 0, 7); x.fillStyle = '#fff'; x.fill(); x.lineWidth = 7; x.strokeStyle = 'rgba(20,24,32,.7)'; x.stroke();
       const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(AIMN * 3), 3));
       aimDots = new THREE.Points(g, new THREE.PointsMaterial({ size: 0.42, map: new THREE.CanvasTexture(dc), transparent: true, depthTest: false, depthWrite: false, color: 0xffe066, sizeAttenuation: true })); aimDots.frustumCulled = false; aimDots.visible = false; aimDots.renderOrder = 20; scene.add(aimDots);
@@ -1445,6 +1512,7 @@ const R = {
   // venues: what a team's ground looks like (T.venue overrides any key of VENUE_OPTS), and what is on screen now
   venueOf(T) { return venueOf(T); }, VENUE_OPTS,
   venueInfo() { return VEN ? Object.assign({}, VEN.v, { tod: VEN.at.tod, weather: VEN.at.weather, week: VEN.at.wk, roofOpen: !!VEN.at.roofOpen, temp: VEN.at.temp, sun: sunDir.toArray().map(v => +v.toFixed(2)) }) : null; },
+  _shell() { return SHELL.mesh ? { vis: SHELL.mesh.visible, y: SHELL.y, map: !!SHELL.mat.map, pos: SHELL.mesh.position.toArray().map(v => +v.toFixed(2)), cam: camera.position.toArray().map(v => +v.toFixed(2)) } : null; },
   _dbg() { return { fitK, dynP: +dynP.toFixed(2), dynD: +dynD.toFixed(2), sides: FW.sides.map(m => +m.position.x.toFixed(2)), bands: FW.bands.map(m => +m.position.x.toFixed(2)), fieldScale: fieldMesh && fieldMesh.scale.x, cam: camera.position.toArray().map(v => +v.toFixed(1)), fov: camera.fov }; },
   // sync the rigs to the players in a play (creates rigs for new pids, hides pids that left the field)
   setPlayers(play, teamOf, kitOf) {
@@ -1489,6 +1557,7 @@ const R = {
     sun.target.position.copy(camLook); sun.position.copy(camLook).addScaledVector(sunDir, 80); sun.target.updateMatrixWorld();   // the shadow box follows the play
     if (board && (boardT += dt) > 0.5) { boardT = 0; paintBoard(false); }
     if (skyMesh) skyMesh.position.copy(camera.position); updateCut();
+    if (SHELL.mesh) shellStep();
     renderer.render(scene, camera);
   },
   // the user's camera: view ('behind' the offense or 'side'line), height 0..1 (camera pitch), zoom 0..1 (distance), flipD (sit behind your defense when defending)
