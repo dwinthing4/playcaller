@@ -45,8 +45,14 @@ function clip(len, keys, opt = {}) {
     if (k > ks.length) { T[k - 1] = ks[0][0] + 1; for (let d = 0; d < n; d++) V[(k - 1) * n + d] = ks[0][1 + d]; }
     chs.push({ idx, n, k, T, V }); if (grp >= 0) g[grp] = 1;
   }
-  return { len, loop, chs, g, fade: opt.fade ?? 0.12, out: opt.out ?? 0.15, hold: !!opt.hold };
+  // baked: NS + 1 rows of the channels it drives (sampled through the Hermite once, here), so a frame is a lerp of two rows
+  let ni = 0; for (const ch of chs) ni += ch.n;
+  const ix = new Int8Array(ni), mx = new Int8Array(ni), sg = new Float32Array(ni), tab = new Float32Array((NS + 1) * ni);
+  { let j = 0; for (const ch of chs) for (let d = 0; d < ch.n; d++, j++) { const i = ch.idx + d; ix[j] = i; mx[j] = MIR[i]; sg[j] = NEG[i] ? -1 : 1; } }
+  for (let s = 0; s <= NS; s++) { let j = s * ni; for (const ch of chs) { const v = sampCh(ch, s / NS, loop); for (let d = 0; d < ch.n; d++) tab[j++] = v[d]; } }
+  return { len, loop, chs, g, ni, ix, mx, sg, tab, fade: opt.fade ?? 0.12, out: opt.out ?? 0.15, hold: !!opt.hold };
 }
+const NS = 64;
 // Hermite through the keys (tangents from the neighbours; a one-shot clip eases in and out at its ends)
 const S3 = new Float32Array(3);
 function sampCh(c, u, loop) {
@@ -68,14 +74,15 @@ function sampCh(c, u, loop) {
   }
   return S3;
 }
-// add w x clip(u) into a bag (gw: summed weight per override group, to normalise the arms / feet)
-function addClip(bag, gw, c, u, w, mir) {
+// add w x clip(u) into the player's buffer at bag (+ gw: summed weight per override group, to normalise the arms / feet)
+function addClip(F, bag, gw, c, u, w, mir) {
   if (w <= 1e-4) return;
-  for (const ch of c.chs) {
-    const v = sampCh(ch, u, c.loop);
-    for (let d = 0; d < ch.n; d++) { const i = ch.idx + d, j = mir ? MIR[i] : i; bag[j] += w * (mir && NEG[i] ? -v[d] : v[d]); }
-  }
-  if (c.g[0]) gw[mir ? 1 : 0] += w; if (c.g[1]) gw[mir ? 0 : 1] += w; if (c.g[2]) gw[2] += w;
+  const n = c.ni, tab = c.tab, x = (c.loop ? u - Math.floor(u) : u < 0 ? 0 : u > 1 ? 1 : u) * NS;
+  let i0 = x | 0; if (i0 > NS - 1) i0 = NS - 1;
+  const fr = x - i0, a = (1 - fr) * w, b = fr * w, o0 = i0 * n, o1 = o0 + n;
+  if (mir) { const ix = c.mx, sg = c.sg; for (let j = 0; j < n; j++) F[bag + ix[j]] += sg[j] * (a * tab[o0 + j] + b * tab[o1 + j]); }
+  else { const ix = c.ix; for (let j = 0; j < n; j++) F[bag + ix[j]] += a * tab[o0 + j] + b * tab[o1 + j]; }
+  if (c.g[0]) F[gw + (mir ? 1 : 0)] += w; if (c.g[1]) F[gw + (mir ? 0 : 1)] += w; if (c.g[2]) F[gw + 2] += w;
 }
 
 // ---------- the clip library ----------
@@ -211,22 +218,30 @@ const ACT = {
 };
 // clips that own the arms outright (over the carry, the stance hands, a hand fight...); the rest only drive free arms
 for (const k in CL) CL[k].force = /^(throw|qbfake|pocket|cel_|helpup|tired|qb_point|fall|up_|secure|swat|club|swipe|tk_dive|pancake)/.test(k);
+for (const k in CL) CL[k].ts = k.startsWith('tk_') ? k.slice(3) : null;      // tackle style for poseArms
+for (const k in CL) CL[k].lod = /^(anchor|pset|drive|bounce|tired)$/.test(k);      // slow, steady clips: their man may be refreshed at a lower rate (update)
+const LHAT = [0, 1.4, 3.5, 6, 8.5], LCK = ['stand', 'walk', 'jog', 'run', 'sprint'];     // loco speed hats (m/s) and their cycles
 
 // ---------- per-player state ----------
 const hash = (s, k) => { let h = 2166136261 ^ k; const t = String(s); for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 16777619); } return ((h >>> 0) % 10000) / 10000; };
 function stateOf(p) {
   if (p.an) return p.an;
-  return (p.an = { t: null, cur: null, prev: null, cw: 0, pw: 0, lo: new Float32Array(NCH), lw: new Float32Array(3), ac: new Float32Array(NCH), aw: new Float32Array(3),
-    o: { b: new Float32Array(NB), la: new Float32Array(12), aa: new Float32Array(12), aw: [0, 0], ff: new Float32Array(8), fw: 0, wt: [null, null], ww: [0, 0], force: 0,
-      lyaw: 0, lpit: 0, lw: 0, cross: 0, cf: null, ts: null, punch: 1, st: 1, ready: 0 },
-    seed: hash(p.pid != null ? p.pid : p.id, 7), look: null, bondP: null, bondT0: 0, thr: null, rise: null, ksp: 0, pool: {}, cfo: { hi: false, osh: false, low: false, body: false, bob: false, dive: false } });
+  // one buffer for all the per-player channels (a few cache lines, not eight scattered arrays); every field declared here so
+  // all 22 states share one hidden class
+  const F = new Float32Array(2 * NCH + 6 + NB + 12 + 12 + 8); let q = 0; const v = n => F.subarray(q, (q += n));
+  q = 2 * NCH + 6; const b = v(NB), la = v(12), aa = v(12), ff = v(8);      // 0..65: the loco and action bags and their weights (update only)
+  return (p.an = { t: null, cur: null, prev: null, cw: 0, pw: 0, F,
+    o: { b, la, aa, aw: [0, 0], ff, fw: 0, wt: [null, null], ww: [0, 0], force: 0, lyaw: 0, lpit: 0, lw: 0, cross: 0, cf: null, ts: null, punch: 1, st: 1, ready: 0, tired: 0 },
+    seed: hash(p.pid != null ? p.pid : p.id, 7), skip: 0, dta: 0, look: null, bondP: null, bondT0: 0, thr: null, rise: null, ksp: 0, pool: {},
+    cfo: { hi: false, osh: false, low: false, body: false, bob: false, dive: false },
+    fallT0: null, pkT0: null, hoT: null, tkT0: null, swT0: null, hfT0: null, pcT0: null, bdT0: null, psT0: null, hpT0: null, celT0: null, tdT0: null });
 }
 const W3 = (x, y, z) => ({ x, y, z });
 // act descriptors are pooled per player and clip (22 players x every frame: no garbage); key = the clip, so a new act of the
 // same clip keeps playing (its t0 moves) instead of crossfading into itself
 const act = (S, k, t0, mir, u) => { const o = S.pool[k] || (S.pool[k] = { k, key: k, t0: 0, mir: false, u: null }); o.t0 = t0; o.mir = !!mir; o.u = u; return o; };
 // which side of him a point is: > 0 = on his right
-const sideOf = (p, x, z) => { const r = p.right(); return (x - p.p.x) * r.x + (z - p.p.z) * r.z; };
+const sideOf = (p, x, z) => (z - p.p.z) * Math.sin(p.heading) - (x - p.p.x) * Math.cos(p.heading);
 
 // ---------- which action now ----------
 // returns { k: clip name, t0, mir, u (explicit 0..1 progress, optional), warp (throw) } or null
@@ -339,33 +354,43 @@ function gazeOf(p, g) {
 
 // ---------- update: once per updatePoses ----------
 function update(p, g, dt) {
-  const S = stateOf(p), o = S.o, t = g.t; dt = cl(dt, 0, 0.1);
-  const sp = len2(p.vel), up = p.upright(), f = p.fwd(), r = p.right();
+  const S = stateOf(p), o = S.o, t = g.t;
+  // level of detail: a man with nothing on (no clip, or a steady one: a block, the pass set; not the ball, not falling or rising) is refreshed every 2nd call
+  // when 6+ m from the ball (|dx| + |dz|) or slower than 3 m/s, every 3rd past 30 m, every 4th standing still (poseBody /
+  // poseArms keep his last values; a man running hard near the ball, the passer, the carrier, tacklers and anyone in a clip: every call)
+  S.dta += dt;
+  if (S.skip > 0) {
+    const A = p.act, c = g.carrier;
+    if ((!S.cur || (CL[S.cur.k].lod && S.cw >= 1)) && !S.prev && (p.bal === 'up' || p.bal === 'down') && p !== c && p !== g.qb && !(p.lungeT > 0) && !p.wrapped && !(p.windup > 0) && !(p.swatT > 0) && !(A && A.k && t - (A.t0 ?? t) < 0.2)) { S.skip--; return; }
+  }
+  dt = cl(S.dta, 0, 0.1); S.dta = 0;
+  const sp = len2(p.vel), up = p.upright(), fx = Math.sin(p.heading), fz = Math.cos(p.heading);      // facing (fx, fz), his right (-fz, fx)
+  { const B = g.ball && g.ball.p, dB = B ? Math.abs(B.x - p.p.x) + Math.abs(B.z - p.p.z) : 0;
+    S.skip = sp < 0.3 ? (g.phase === 'pre' && t < 0.6 ? 1 : 3) : dB > 30 ? 2 : dB > 6 || sp < 3 ? 1 : 0; }
   // --- locomotion layer ---
-  const lo = S.lo, lw = S.lw; lo.fill(0); lw.fill(0);
-  const vf = sp > 0.05 ? (p.vel.x * f.x + p.vel.z * f.z) / sp : 1, vr = sp > 0.05 ? (p.vel.x * r.x + p.vel.z * r.z) / sp : 0;
-  const af = p.acc.x * f.x + p.acc.z * f.z;
+  const F = S.F; for (let i = 0; i < NCH; i++) F[i] = 0; F[60] = F[61] = F[62] = 0;      // the loco bag (0..29) and its weights (60..62)
+  const vf = sp > 0.05 ? (p.vel.x * fx + p.vel.z * fz) / sp : 1, vr = sp > 0.05 ? (fx * p.vel.z - fz * p.vel.x) / sp : 0;
+  const af = p.acc.x * fx + p.acc.z * fz;
   const burst = up ? sstep(2.5, 7, af) * cl(1 - sp / (p.vmax || 9), 0, 1) * (sp > 0.6 ? 1 : 0) : 0, decel = up ? sstep(2.5, 7, -af) * Math.min(1, sp / 2.5) : 0;
   // effort speed: a man bursting off the line pumps his arms like a sprinter before he is going fast
   S.ksp += (sp + burst * 4 - S.ksp) * Math.min(1, dt / 0.08); const es = up ? Math.max(0, S.ksp) : 0;
   const wBack = sp > 0.4 ? sstep(-0.35, -0.75, vf) * Math.min(1, sp / 1.2) : 0, wSide = sp > 0.4 && sp < 5.5 ? sstep(0.6, 0.9, Math.abs(vr)) * (1 - wBack) * Math.min(1, sp / 1.2) * sstep(5.5, 4, sp) : 0;
   const wFwd = 1 - wBack - wSide, ph = p.cycle || 0;
   // speed hats: stand 0, walk 1.4, jog 3.5, run 6, sprint 8.5 m/s
-  const AN = [0, 1.4, 3.5, 6, 8.5], CK = ['stand', 'walk', 'jog', 'run', 'sprint'];
+  const AN = LHAT, CK = LCK;
   let ix = 0; while (ix < 3 && es > AN[ix + 1]) ix++; const fr = cl((es - AN[ix]) / (AN[ix + 1] - AN[ix]), 0, 1);
   const ready = up && p.unit !== g.offUnit && p.crouch > 0.28 && sp < 4.5 ? 1 : 0;
   if (wFwd > 0) {
     const ws = WS; ws.fill(0); ws[ix] = 1 - fr; ws[ix + 1] = fr;
-    for (let i = 0; i < 5; i++) if (ws[i] > 1e-3) addClip(lo, lw, CL[ready && i < 2 ? 'ready' : CK[i]], ph, wFwd * ws[i], false);
+    for (let i = 0; i < 5; i++) if (ws[i] > 1e-3) addClip(F, 0, 60, CL[ready && i < 2 ? 'ready' : CK[i]], ph, wFwd * ws[i], false);
   }
-  if (wBack > 0) addClip(lo, lw, CL.back, ph, wBack, false);
-  if (wSide > 0) addClip(lo, lw, CL.shuffle, ph, wSide, vr < 0);
+  if (wBack > 0) addClip(F, 0, 60, CL.back, ph, wBack, false);
+  if (wSide > 0) addClip(F, 0, 60, CL.shuffle, ph, wSide, vr < 0);
   const plant = up && p.plantT > 0 ? 0.7 : 0;      // a plant on a sharp cut (locomote): the hips dip, arms out for balance
-  if (decel > 0.02 || plant) { const k = Math.max(decel * 0.8, plant); for (let i = 0; i < NB; i++) lo[i] *= 1 - k * 0.5; addClip(lo, lw, CL.decel, 0, k, false); }
-  if (burst > 0.02) addClip(lo, lw, CL.burst, 0, burst, false);
+  if (decel > 0.02 || plant) { const k = Math.max(decel * 0.8, plant); for (let i = 0; i < NB; i++) F[i] *= 1 - k * 0.5; addClip(F, 0, 60, CL.decel, 0, k, false); }
+  if (burst > 0.02) addClip(F, 0, 60, CL.burst, 0, burst, false);
   // normalise the loco arms
-  const la = o.la, b = o.b;
-  for (let d = 0; d < 3; d++) { const n0 = lw[0] || 1, n1 = lw[1] || 1; la[d] = lo[10 + d] / n0; la[3 + d] = lo[13 + d] / n1; la[6 + d] = lo[16 + d] / n0; la[9 + d] = lo[19 + d] / n1; }
+  { const n0 = F[60] || 1, n1 = F[61] || 1; for (let d = 0; d < 3; d++) { F[76 + d] = F[10 + d] / n0; F[79 + d] = F[13 + d] / n1; F[82 + d] = F[16 + d] / n0; F[85 + d] = F[19 + d] / n1; } }      // o.la
   // crossover / turn and run: the hips turn toward where he runs when it is across his facing at speed (a QB's drop opens to his arm side)
   let hy = 0;
   if (up && sp > 1.2) { const va = Math.atan2(p.vel.x, p.vel.z), da = wrapAng(va - p.heading);
@@ -373,26 +398,25 @@ function update(p, g, dt) {
     else if (p === g.qb && c0(g, p) && g.pass && !g.thrown) hy = -1.0 * sstep(1, 2.5, sp); }
   o.cross += (hy - o.cross) * Math.min(1, dt / 0.12);
   // --- action layer ---
-  const want = pickAct(p, g, S), ac = S.ac, aw = S.aw; ac.fill(0); aw.fill(0);
+  const want = pickAct(p, g, S); for (let i = 30; i < 60; i++) F[i] = 0; F[63] = F[64] = F[65] = 0;      // the action bag (30..59), weights (63..65)
   if (want && (!S.cur || S.cur.key !== want.key)) { if (S.cur && S.cw > 0.05) { S.prev = S.cur; S.pw = S.cw; } S.cur = want; S.cw = 0; }
   else if (!want && S.cur) { S.prev = S.cur; S.pw = S.cw; S.cur = null; S.cw = 0; }
   else if (want) { S.cur.u = want.u; S.cur.mir = want.mir; }
   if (S.cur) { const C = CL[S.cur.k]; S.cw = Math.min(1, S.cw + dt / Math.max(0.02, C.fade)); }
   if (S.prev) { const C = CL[S.prev.k]; S.pw = Math.max(0, S.pw - dt / Math.max(0.02, C.out)); if (S.pw <= 0) S.prev = null; }
-  const uOf = a => { const C = CL[a.k]; if (a.u != null) return a.u; const u = (t - a.t0) / C.len; return C.loop ? u : C.hold ? Math.min(1, u) : u; };
+  const uOf = a => (a.u != null ? a.u : (t - a.t0) / CL[a.k].len);
   let curW = S.cw;
   if (S.cur) { const C = CL[S.cur.k], u = uOf(S.cur); if (!C.loop && !C.hold && u >= 1 && S.cur.u == null) { S.prev = S.cur; S.pw = S.cw; S.cur = null; } }
-  if (S.prev) { const u = Math.min(1, uOf(S.prev)); addClip(ac, aw, CL[S.prev.k], u, S.pw * (S.cur ? 1 - S.cw : 1), S.prev.mir); }
-  if (S.cur) addClip(ac, aw, CL[S.cur.k], Math.min(CL[S.cur.k].loop ? 1e9 : 1, uOf(S.cur)), curW, S.cur.mir);
+  if (S.prev) { const u = Math.min(1, uOf(S.prev)); addClip(F, 30, 63, CL[S.prev.k], u, S.pw * (S.cur ? 1 - S.cw : 1), S.prev.mir); }
+  if (S.cur) addClip(F, 30, 63, CL[S.cur.k], Math.min(CL[S.cur.k].loop ? 1e9 : 1, uOf(S.cur)), curW, S.cur.mir);
   // body channels: loco + action
-  for (let i = 0; i < NB; i++) b[i] = lo[i] + ac[i];
-  const aa = o.aa;
-  for (let d = 0; d < 3; d++) { const n0 = aw[0] || 1, n1 = aw[1] || 1; aa[d] = ac[10 + d] / n0; aa[3 + d] = ac[13 + d] / n1; aa[6 + d] = ac[16 + d] / n0; aa[9 + d] = ac[19 + d] / n1; }
-  o.aw[0] = Math.min(1, aw[0]); o.aw[1] = Math.min(1, aw[1]); o.fw = Math.min(1, aw[2]);
-  if (aw[2] > 0) for (let d = 0; d < 8; d++) o.ff[d] = ac[22 + d] / aw[2];
+  for (let i = 0; i < NB; i++) F[66 + i] = F[i] + F[30 + i];      // o.b
+  { const n0 = F[63] || 1, n1 = F[64] || 1; for (let d = 0; d < 3; d++) { F[88 + d] = F[40 + d] / n0; F[91 + d] = F[43 + d] / n1; F[94 + d] = F[46 + d] / n0; F[97 + d] = F[49 + d] / n1; } }      // o.aa
+  o.aw[0] = Math.min(1, F[63]); o.aw[1] = Math.min(1, F[64]); o.fw = Math.min(1, F[65]);
+  if (F[65] > 0) for (let d = 0; d < 8; d++) F[100 + d] = F[52 + d] / F[65];      // o.ff
   const ck = S.cur ? S.cur.k : '';
   o.force = S.cur && CL[ck].force ? 1 : 0;
-  o.ts = ck.startsWith('tk_') ? ck.slice(3) : null;
+  o.ts = S.cur ? CL[ck].ts : null;
   // world targets: the handoff (both hands to his belly), helping a man up (the hand to his), hands on the knees (poseArms)
   o.wt[0] = o.wt[1] = null; o.ww[0] = o.ww[1] = 0;
   if (p === g.qb && g.phase === 'live' && !g.handed && !g.pass && !g.ret && c0(g, p) && g.O) {
@@ -414,9 +438,9 @@ function update(p, g, dt) {
     const eta = B.T - B.t;
     if (eta < 0.6 && (B.target === p || Math.hypot(p.p.x - B.land.x, p.p.z - B.land.z) < 2.2)) {
       const by = B.p.y + (B.v ? B.v.y * eta - 4.9 * eta * eta : 0), bvx = B.v ? B.v.x : 0, bvz = B.v ? B.v.z : 0, bvm = Math.hypot(bvx, bvz) || 1;
-      const A = p.act && p.act.k === 'catch' ? p.act : null, osh = A ? !!A.osh : (bvx * f.x + bvz * f.z) / bvm > 0.45, hi = A ? !!A.hi : by > 2.05, low = by < 0.85;
+      const A = p.act && p.act.k === 'catch' ? p.act : null, osh = A ? !!A.osh : (bvx * fx + bvz * fz) / bvm > 0.45, hi = A ? !!A.hi : by > 2.05, low = by < 0.85;
       const cf = S.cfo; cf.hi = hi; cf.osh = osh; cf.low = low; cf.body = A ? !!A.body : (!hi && !low && !osh && (p.A ? p.A.cth < 62 : false)); cf.bob = A ? !!A.bob : false; cf.dive = A ? !!A.dive : false; o.cf = cf;
-      if (hi) { b[6] -= 0.45; b[2] -= 0.12; } else if (low) { b[2] += 0.45; b[0] -= 0.12; b[6] += 0.25; } else if (o.cf.body) b[2] += 0.18;
+      if (hi) { F[72] -= 0.45; F[68] -= 0.12; } else if (low) { F[68] += 0.45; F[66] -= 0.12; F[72] += 0.25; } else if (o.cf.body) F[68] += 0.18;      // o.b: hp, bend, ph
     }
   }
   // pre-snap settle: a lineman gets down into his stance over the first half second

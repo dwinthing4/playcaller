@@ -50,6 +50,13 @@ function physFrom(rp, bonus = 0, fat = 1) {
 }
 
 // ---------- player ----------
+const LATE_KEYS = ['routeName', 'stance', 'route', 'ri', 'settle', 'deepR', 'start', 'startX', 'asg', 'asgX', 'ol', 'stance3', 'passT', 'dl', 'edge', 'job',
+  'rushMove', 'recog', 'react', 'cover', 'zone', 'qbSpy', 'pressBy', 'press', 'jumpY', 'slipped', 'turnYaw', 'stK', 'isCarrier', 'lastRi', 'tripCd', 'assign',
+  'plantT', 'plantSide', 'bond', 'canRise', 'helping', 'helpedBy', 'deadKind', 'walkTo', 'riseK', 'bondBy', 'homeX', 'secureT', 'stoodT', 'stoodZ', '_ai', 'aiT',
+  'aiDir', 'look', 'lastHitBy', 'lastHitT', 'downT', 'fsT', 'fsSpot', 'yOff', 'windup', 'windTarget', 'throwAnim', 'help', 'shedCd', 'bondT', 'shedNeed', 'helper',
+  'runRead', 'lastShedBy', 'fit', 'cush', 'lungeSeen', 'diving', 'restMin', 'loadS', 'jumpT', 'jumpH', 'swatTry', 'swatT', 'celKind', 'riseDelay', 'flowT', 'cSide',
+  'diveCd', 'bailT', 'grabChk', 'hf', 'hfOn', 'hfRec', 'hfSx', 'holdOn', 'holdT', 'holdPull', 'pulled', 'heldBy', 'piChk', 'grabbedBy', 'grabOn', 'grabT', 'celebrate',
+  'act', 'eyes', 'eyesOn', 'anForce', 'an'];
 class Player {
   constructor(o) {
     Object.assign(this, {
@@ -69,6 +76,9 @@ class Player {
     // `pos` is kept as the position name (QB, WR...); the 2D location lives in `p` (alias getter below)
     const r = this.right();
     this.feet = [1, -1].map(s => ({ side: s, x: o.x + r.x * s * 0.15, z: o.z + r.z * s * 0.15, h: 0, pitch: 0, planted: true, fx: 0, fz: 0, tx: 0, tz: 0 }));
+    // every field the play / the AI / the animation layer hangs on a player later, declared up front (undefined, so every read
+    // sees what it saw before): all 22 then share one hidden class, and the engine's property reads stay monomorphic
+    for (let i = 0; i < LATE_KEYS.length; i++) this[LATE_KEYS[i]] = undefined;
   }
   fwd() { return v2(Math.sin(this.heading), Math.cos(this.heading)); }
   right() { const f = this.fwd(); return v2(-f.z, f.x); }
