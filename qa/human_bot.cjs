@@ -101,7 +101,7 @@ function playOpts(o, d, op, dp, yl, userSide, flip, sd, G) {
 }
 function defCall(o, d, op, yl, G, down) {
   const ctx = { side: 'D', tid: d.id, oppTid: o.id, down: down || 1, togo: 10, yl, q: 1, clock: 100, qlen: 120, sd: 0, offForm: op.form };
-  if (G) { ctx.film = filmThreats(G, op.form); if (SCOUT) ctx.scout = SCOUT.read(G.scr); }
+  if (G) { ctx.film = filmThreats(G, op.form); if (SCOUT) ctx.scout = SCOUT.read(G.scr); ctx.learn = (PHYS.DIFF && PHYS.DIFF[DIFF] && PHYS.DIFF[DIFF].learn) || 1; }     // (learn: as the match passes it)
   return byId(LG.cpuCall(d.id, 'D', ctx));
 }
 
@@ -186,24 +186,28 @@ function qbSuite(nSeq, len) {
 
 // ------------------------------------------------------------ QB who passes with the drag aim (what a person does on most pass plays)
 // He sees the whole field from above, but a person reads it slower and rougher than the engine: every ~0.15 s he looks for the man who
-// looks open (the window + noise), leads him with the aim and lets it go. With the green ring (levels that show it) he only lets it go
-// once the ring says a receiver can get there; without it he trusts his eye, with a rougher aim. He gets less picky as the play goes on
-// and under pressure; trapped, he throws it away half the time.
+// looks open (the window + noise), drags the aim onto him for a moment (pl.aimAt: his QB looks there, so the defense can read it), leading
+// him, and lets it go. With the green ring (levels that show it) he only lets it go once the ring says a receiver can get there; without it
+// he trusts his eye, with a rougher aim. He gets less picky as the play goes on and under pressure; trapped, he throws it away half the time.
 function passBot(B) { return pl => { const q = pl.qb, inp = pl.input; inp.x = inp.z = 0;
-  if (pl.carrier !== q || pl.ball.state !== 'held' || !q.upright() || pl.thrown || q.windup) return;
+  if (pl.carrier !== q || pl.ball.state !== 'held' || !q.upright() || pl.thrown || q.windup) { pl.aimAt = null; return; }
   if (B.tDrop == null) B.tDrop = 0.85 + rnd() * 0.55;
+  const hint = !!AS.aimHint, pr = pl.rushDist(q);
+  const lead = r => { let f = pl.spotFlight(r.p.x, r.p.z), at = pl.predictRoute(r, f.T); for (let i = 0; i < 2; i++) { f = pl.spotFlight(at.x, at.z); at = pl.predictRoute(r, f.T); } return at; };
+  if (B.aim) {      // dragging: the arc follows his man; let it go when the drag is done (sooner with a rusher on him)
+    const at = lead(B.aim.r), ax = at.x + B.aim.ex, az = at.z + B.aim.ez, f = pl.spotFlight(ax, az); pl.aimAt = f.L;
+    if (pl.t < B.aim.until && pr > 1.2) return;
+    if (!hint || pl.spotTarget(f.L, f.T) || pr < 1.3) { pl.throwSpot(ax, az); B.to = B.aim.r; pl.aimAt = null; B.aim = null; return; }
+    B.aim = null; pl.aimAt = null; B.next = pl.t + 0.08; return;           // the ring never went green: look again
+  }
   if (pl.liveT < B.tDrop || pl.t < B.next || !pl.canThrow()) return;
-  B.next = pl.t + 0.13 + rnd() * 0.08; const hint = !!AS.aimHint, pr = pl.rushDist(q);
+  B.next = pl.t + 0.13 + rnd() * 0.08;
   // he wants yards: early in the play only a man downfield is worth it, later (or with a rusher on him) the open man underneath will do
   const late = pl.liveT - B.tDrop, need = 0.55 - Math.min(1, late / 2.2) * 0.9 - (pr < 2 ? 0.5 : 0), minDepth = pr < 2.5 ? -9 : late < 0.5 ? 7 : late < 1.1 ? 3 : -9;
   let best = null, bv = -1e9;
   for (const r of pl.receivers) { if (!r.upright()) continue; const o = pl.openness(q, r); if (o.d > pl.maxThrow(q)) continue; const depth = o.f.z - pl.losZ, seen = o.open + gauss() * (hint ? 0.45 : 0.8);
     if (seen < need || depth < minDepth) continue; const v = seen + cl(depth, -2, 22) * 0.08; if (v > bv) { bv = v; best = r; } }
-  if (best) {
-    let f = pl.spotFlight(best.p.x, best.p.z), at = pl.predictRoute(best, f.T); for (let i = 0; i < 2; i++) { f = pl.spotFlight(at.x, at.z); at = pl.predictRoute(best, f.T); }
-    const ax = at.x + gauss() * (hint ? 0.45 : 0.7), az = at.z + gauss() * (hint ? 0.6 : 0.95); f = pl.spotFlight(ax, az);
-    if (!hint || pl.spotTarget(f.L, f.T) || pr < 1.3) { pl.throwSpot(ax, az); B.to = best; return; }
-  }
+  if (best) { B.aim = { r: best, until: pl.t + 0.22 + rnd() * 0.3, ex: gauss() * (hint ? 0.45 : 0.7), ez: gauss() * (hint ? 0.6 : 0.95) }; return; }
   if (pr < 1.3 && pl.liveT > B.tDrop + 0.25 && !B.awayTried) { B.awayTried = true; if (rnd() < 0.5) { pl.throwAwayUser(); B.away = true; return; } }
   if (pl.liveT > 5.5) { pl.throwAwayUser(); B.away = true; }
 }; }

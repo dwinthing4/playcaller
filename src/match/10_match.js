@@ -262,6 +262,8 @@ function callFor(tid, side, offForm) {
   const ctx = Object.assign(ctxFor(tid, side), offForm ? { offForm } : {});
   if (side === 'D' && !isU(tid) && G.film) ctx.film = filmThreats(offForm);
   if (side === 'D' && !isU(tid)) ctx.scout = qbScout();
+  if (side === 'O' && !isU(tid) && G.dfilm) ctx.dfilm = G.dfilm;      // the CPU offense calls against what your defense keeps showing (80_cpu.js)
+  if (!isU(tid) && isU(opp(tid))) ctx.learn = (PHYS.DIFF && PHYS.DIFF[G.diff] && PHYS.DIFF[G.diff].learn) || 1;     // ...sooner at the higher levels
   if (G.yl >= 98 && side === 'O') ctx.yl = 98;
   let id = null, say = null, who = null;
   // the coordinator mixes his top three calls (a play caller who always runs his favourite gets read)
@@ -287,6 +289,7 @@ function startPlay(op, dp, flip, custom) {
   applyConditions(opts, off); G.fouls = []; G.fev = 0; G.flagUp = false; G.pre = preRoll(opts); if (glOk && R3D.flag) R3D.flag(null);
   const uO = isU(off), uD = isU(def);
   if (has('noteCall')) { try { if (uO) LG.noteCall(G.user, op.id, ctxFor(off, 'O')); if (uD) LG.noteCall(G.user, dp.id, ctxFor(def, 'D')); } catch (e) { } }
+  if (uD && dp) { const F = G.dfilm || (G.dfilm = { n: 0, blitz: 0, man: 0 }), f = 0.93; F.n = F.n * f + 1; F.blitz = F.blitz * f + (dp.blitz && dp.blitz.length ? 1 : 0); F.man = F.man * f + (['c0', 'c1', 'c2m'].includes(dp.cov) ? 1 : 0); }     // your defensive calls on film (older ones fade)
   G.cur = { op, dp, off, def, yl0: G.yl, down0: G.down, togo0: G.togo, clock0: G.clock, lists: [opts.off.list, opts.def.list] };
   G.userSide = opts.userSide;
   const pl = new PHYS.Play(opts); G.play = pl; acc = 0;
