@@ -25,7 +25,7 @@ const ASSIST = {
   rookie: { aimHint: true, tags: true, throwK: 0.75, jukeK: 1, autoTk: 1.7, shedK: 0.75 },
   pro: { aimHint: true, tags: true, throwK: 0.83, jukeK: 0.9, autoTk: 1.55, shedK: 0.82 },
   allpro: { aimHint: false, tags: true, throwK: 0.9, jukeK: 0.8, autoTk: 1.4, shedK: 0.9 },
-  legend: { aimHint: false, tags: false, throwK: 0.97, jukeK: 0.7, autoTk: 1.25, shedK: 0.97 },
+  legend: { aimHint: false, tags: false, throwK: 1, jukeK: 0.7, autoTk: 1.25, shedK: 0.97 },
 };
 const assistFor = lvl => ASSIST[lvl] || ASSIST.pro;
 
@@ -927,8 +927,9 @@ class Play {
         if (d.job === 'spy' && this.t > this.qbOutT + d.react * 0.6 && c.vel.z > 1.2 && c.p.z > this.losZ - 4) return this.pursueAI(d, dt, env, 'attack');
         // (ex: the higher levels see the scramble coming sooner and come up from further off; 0 at the base level and CPU vs CPU)
         const ex = Math.max(0, this.iq - BASE.iq), vzK = 2 - 2.2 * ex, zK = 1.4 + 3 * ex;
-        if (d.zone && !d.zone.deep && dq < 9 + 4 * this.iq && c.vel.z > vzK && c.p.z > this.losZ - zK && this.t > this.qbOutT + d.react) return this.pursueAI(d, dt, env, 'attack');
-        if (d.job === 'man' && (this.scoutK > 0.3 || ex > 0.1) && dq < 8 + 6 * ex && c.vel.z > vzK && c.p.z > this.losZ - 1.2 - 2 * ex && this.t > this.qbOutT + d.react) return this.pursueAI(d, dt, env, 'attack');     // scouted: a man defender near his path peeks and comes up too
+        if (d.zone && !d.zone.deep && dq < 9 + 4 * this.iq + 10 * ex && c.vel.z > vzK && c.p.z > this.losZ - zK && this.t > this.qbOutT + d.react) return this.pursueAI(d, dt, env, 'attack');
+        if (d.zone && d.zone.deep && ex > 0.2 && dq < 16 && c.vel.z > vzK + 0.5 && c.p.z > this.losZ - 1 && this.t > this.qbOutT + d.react + 0.25) return this.pursueAI(d, dt, env, 'alley');     // (Legend, All-Pro: the safety comes down for him too)
+        if (d.job === 'man' && (this.scoutK > 0.3 || ex > 0.1) && dq < 8 + 12 * ex && c.vel.z > vzK && c.p.z > this.losZ - 1.2 - 2 * ex && this.t > this.qbOutT + d.react) return this.pursueAI(d, dt, env, 'attack');     // scouted: a man defender near his path peeks and comes up too
       }
       if (this.op.pa && this.liveT < 0.6 && !d.dl && d.job !== 'rush' && (d.posName === 'LB' || d.posName === 'S')) { locomote(d, v2(-this.sideX * 1.5 * (d.A.awr < 70 ? 1 : 0.3), -1.8 * (d.A.awr < 70 ? 1 : 0.3)), dt, env); return; }
       if (d.job === 'rush') return this.rushAI(d, dt, env);
@@ -1043,8 +1044,8 @@ class Play {
       // eyes on the QB: he reads where the passer is looking, and the longer the stare the more he sits on that throw. Underneath he steps
       // into the throwing lane at his own depth; deep he gets over the top of it. (A smarter defense, the higher levels, reads it sooner and harder.)
       d.eyes = v2(this.qb.p.x, this.qb.p.z);
-      const L = this.lookS; if (L && this.stare > 0.12 && !this.qbOutT && this.pass && !this.thrown) {
-        const rd = cl((this.iq - 0.85) * 0.9, 0, 0.62) * cl(d.A.awr / 82, 0.6, 1.15) * sstep(0.12, 0.75, this.stare), dl = Math.hypot(L.x - lx, L.z - lz), q = this.qb;
+      const L = this.lookS; if (L && this.stare > 0.1 && !this.qbOutT && this.pass && !this.thrown) {
+        const rd = cl((this.iq - BASE.iq) * 1.6, 0, 0.8) * cl(d.A.awr / 82, 0.6, 1.15) * sstep(0.1, 0.6, this.stare), dl = Math.hypot(L.x - lx, L.z - lz), q = this.qb;
         if (rd > 0 && dl < (deep ? 15 : 10)) {
           if (deep) { tx = lp(tx, L.x, rd * 0.5); tz = Math.max(tz, lp(tz, L.z + 3, Math.min(1, rd * 1.5))); }
           else { const ux = L.x - q.p.x, uz = L.z - q.p.z, um = Math.hypot(ux, uz) || 1, s = cl(((d.p.x - q.p.x) * ux + (d.p.z - q.p.z) * uz) / um, 2, um), px = q.p.x + ux / um * s, pz = q.p.z + uz / um * s; tx = lp(tx, px, rd); tz = lp(tz, pz, rd * 0.8); } } }
