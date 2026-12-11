@@ -1790,7 +1790,7 @@ class Play {
     const Ab = b.A, Ad = d.A, ux = b.p.x - d.p.x, uz = b.p.z - d.p.z, um = Math.hypot(ux, uz) || 1, cv = (d.vel.x - b.vel.x) * ux / um + (d.vel.z - b.vel.z) * uz / um;
     const hb = pp ? Ab.pbk : Ab.rbk, hd = pp ? Ad.prs : Ad.bsh, sk = cl(((Ad.awr || 60) + hd) / 200, 0, 1);
     d.hf = { pp, ins: cl((hd - hb) / 40 + (cv - 2.5) / 8 + ((d.crouch || 0) - (b.crouch || 0)) * 0.6, -1, 1), B: d.bondT || 0, punch: 0.12, next: 0.35 + (1 - sk) * 0.5, sk, win: false, lev: 0, ang: 0 };
-    d.shedP = 0;
+    d.shedP = 0; if (PHYS.dbgS) PHYS.dbgS.push({ pp, need: d.shedNeed, r: null });
   }
   handFight(b, d, dt) {
     const hf = d.hf; if (!hf) return;
@@ -1819,8 +1819,8 @@ class Play {
   shedMove(b, d, mv, user) {
     const hf = d.hf, s = this.shedScore(b, d, mv);
     this.act(d, 'shed', { move: mv, ok: s > 0 });
-    if (s > 0) { d.shedP += (user ? 0.15 : 0.12) + Math.min(user ? 0.3 : 0.5, s * 0.6); hf.ins = cl(hf.ins + 0.4, -1, 1); if (mv === 'bull') { b.vel.x -= (d.p.x - b.p.x) * 1.2; b.vel.z -= (d.p.z - b.p.z) * 1.2; } }
-    else { d.shedP = Math.max(0, d.shedP - 0.06); hf.ins = cl(hf.ins - 0.3, -1, 1); }
+    if (s > 0) { d.shedP += (user ? 0.15 : 0.07) + Math.min(0.3, s * (user ? 0.6 : 0.4)); hf.ins = cl(hf.ins + 0.4, -1, 1); if (mv === 'bull') { b.vel.x -= (d.p.x - b.p.x) * 1.2; b.vel.z -= (d.p.z - b.p.z) * 1.2; } }
+    else { d.shedP = Math.max(0, d.shedP - 0.04); hf.ins = cl(hf.ins - 0.22, -1, 1); }
     return s > 0;
   }
   // the hand-fight cue for your man (the match HUD lights the move that would work now)
@@ -1851,6 +1851,7 @@ class Play {
   shed(b, d, why) {
     const pp = this.pass && !this.thrown && this.carrier === this.qb && why;
     if (why && this.phase === 'live') this.holdTry(b, d, !!pp);     // beaten while still engaged: does he let go, or hold?
+    if (PHYS.dbgS && why && d.shedNeed) PHYS.dbgS.push({ pp: !!pp, need: d.shedNeed, r: d.bondT / d.shedNeed, shed: 1 });
     b.bond = null; d.bondBy = null; d.bondT = 0; d.shedNeed = undefined; d.shedCd = 0.9; b.assign = null; d.lastShedBy = b;
     if (d.helper) { d.helper.help = null; d.helper = null; }
     if (pp) { const q = this.qb, ux = q.p.x - d.p.x, uz = q.p.z - d.p.z, um = Math.hypot(ux, uz) || 1, side = Math.sign((d.p.x - b.p.x) * uz - (d.p.z - b.p.z) * ux) || (this.r() < 0.5 ? 1 : -1);
