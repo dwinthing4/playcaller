@@ -55,6 +55,7 @@ function lane(pl, me, B, fwdOnly) {
 }
 function botRun(pl, me, B, opt = {}) {
   const inp = pl.input;
+  inp.sprint = true;      // a person running with the ball has the stick pushed all the way (sprint)
   if (B.hold > 0) { B.hold -= DT; inp.x = B.sx; inp.z = B.sz; return; }
   if (pl.t < B.next) { inp.x = B.sx; inp.z = B.sz; return; }
   B.next = pl.t + 0.09 + rnd() * 0.07;

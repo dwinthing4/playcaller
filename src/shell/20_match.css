@@ -68,6 +68,11 @@ body.ingame #app{display:none}
 /* fixed stick, bottom left: moves the QB in the pocket (and any player you control) */
 .joy{position:absolute;left:calc(16px + var(--sal));bottom:calc(16px + var(--sab));width:116px;height:116px;border-radius:50%;border:2px solid rgba(255,255,255,.34);background:rgba(255,255,255,.07);box-shadow:0 4px 14px rgba(0,0,0,.3);display:none;touch-action:none}
 .joy.show{display:block}
+/* sprint: the stick pushed out past its ring glows; out of wind, it goes dim */
+.stick.spr,.joy.spr{border-color:rgba(255,207,63,.85);box-shadow:0 0 0 3px rgba(255,207,63,.25)}
+.stick.spr i,.joy.spr i{background:rgba(255,207,63,.8)}
+.stick.spr.tired,.joy.spr.tired{border-color:rgba(255,255,255,.25);box-shadow:none}
+.stick.spr.tired i,.joy.spr.tired i{background:rgba(255,255,255,.35)}
 .joy i{position:absolute;left:50%;top:50%;width:50px;height:50px;margin:-25px 0 0 -25px;border-radius:50%;background:rgba(255,255,255,.62);box-shadow:0 2px 8px rgba(0,0,0,.4)}
 /* sim speed (sim drive, sim to the end, watch games) */
 #gui .spdbar{z-index:7}

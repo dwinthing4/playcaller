@@ -5,6 +5,7 @@
 (() => {
 const { G, DT, FIELD, latM, v2, len2, cl, lp, smooth, sstep, V3, add3, sub3, mul3, dot3, norm3, wrapAng, physFrom, Player, slewHeading, locomote, startFall, balance, gait, hitBody, bodyDynamics, bodyOverlap, quickCaps, poseBody, poseArms } = PHYS._;
 const OLS = { LT: 1, LG: 1, C: 1, RG: 1, RT: 1 };
+const HOLD_K = 0.82;     // carry security scale (stripCheck): sets the fumble rate
 // iq: how smart the defense playing against the user is (angles, leverage, not biting on a jab, adjusting to what he keeps doing). CPU vs CPU and your own teammates use pro.
 const DIFF = { rookie: { ai: -6, user: 6, react: 0.08, tk: -0.06, iq: 0.55 }, pro: { ai: 0, user: 0, react: 0, tk: 0, iq: 0.85 }, allpro: { ai: 4, user: 0, react: -0.03, tk: 0.04, iq: 1 }, legend: { ai: 8, user: -2, react: -0.06, tk: 0.08, iq: 1.1 } };
 
@@ -220,7 +221,8 @@ class Play {
     if (this.phase === 'live') this.liveT += dt; else if (this.phase === 'dead') this.deadT += dt;
     if (!isFinite(inp.x) || !isFinite(inp.z)) { inp.x = 0; inp.z = 0; }
     if (Math.hypot(inp.x, inp.z) > 0.2) this.userTouched = true;
-    for (const p of this.players) for (const k of ['jukeT', 'spinT', 'stiffT', 'truckT', 'lungeT', 'cooldown', 'disengageT', 'diveCd', 'moveCd', 'swatT']) if (p[k] > 0) p[k] = Math.max(0, p[k] - dt);
+    for (const p of this.players) for (const k of ['jukeT', 'spinT', 'stiffT', 'truckT', 'lungeT', 'cooldown', 'disengageT', 'diveCd', 'moveCd', 'swatT', 'layT', 'shedCdU', 'sprintT']) if (p[k] > 0) p[k] = Math.max(0, p[k] - dt);
+    for (const p of this.players) if (p.layDir && !(p.layT > 0)) { if (p.upright()) { p.th = v2(p.layDir.x * 0.95, p.layDir.z * 0.95); p.om = v2(p.layDir.x * 2, p.layDir.z * 2); startFall(p, this); } p.layDir = null; }     // the layout ends on the turf
     for (const p of this.players) { if (p.jumpT > 0) { p.jumpT = Math.max(0, p.jumpT - dt); const u = 1 - p.jumpT / 0.52; p.jumpY = p.jumpT > 0 && p.upright() ? p.jumpH * 4 * u * (1 - u) : 0; } else p.jumpY = 0; }
     const c = this.carrier;
     if (this.phase === 'pre') { this.preStep(dt); }
@@ -428,9 +430,16 @@ class Play {
     if (this.kneel) { this.carrier = r; this.ball = { state: 'held', p: B.p, v: V3(0, 0, 0), rot: V3(0, 0, 0), spin: V3(0, 0, 0) }; this.endPlay('touchback', R_TB(this.ret.kind), r, -1); return; }
     if (this.letGo) { const z = B.land.z - (1 + this.r() * 5) * YD; this.ball = { state: 'dead', p: V3(B.land.x, 0.15, Math.max(z, -1)), v: V3(0, 0, 0), rot: V3(0, 0, 0), spin: V3(0, 0, 0) }; this.endPlay('downed', 'Downed', null, z < 0 ? -1 : z); return; }
     if (this.fairCatch && r.upright()) { this.carrier = r; this.ball = { state: 'held', p: B.p, v: V3(0, 0, 0), rot: V3(0, 0, 0), spin: V3(0, 0, 0) }; this.endPlay('fair', 'Fair catch', r, r.p.z); return; }
-    const near = this.D.some(q => q.upright() && Math.hypot(q.p.x - r.p.x, q.p.z - r.p.z) < 2.2), muffP = cl(0.012 + (62 - r.A.cth) / 700 + (near ? 0.05 : 0) + (d > 1.8 ? 0.15 : 0), 0.004, 0.3);
-    if (!r.upright() || this.r() < muffP) { this.fumbler = r; this.emit(`${r.name} muffs the kick!`, 'bad'); this.ball = { state: 'loose', p: V3(r.p.x, 0.6, r.p.z), v: V3(this.gauss() * 1.5, 2, this.gauss() * 2), rot: V3(0, 0, 0), spin: V3(6, 2, 6), looseT: 0 }; return; }
-    this.carrier = r; this.catchT = this.t; r.role = 'carrier'; r.secureT = 0.2; r.propK = d > 1.2 ? 0.45 : 0.75; r.ballSide = r.p.x > 0 ? 1 : -1;
+    // fielding it: his hands against how far he has to reach (not under it), how fast he is moving through the catch, a cover man bearing
+    // down on him (his eyes come off it), the hang and the spin of the ball, wet and wind. No roll: a ball he is under with his eyes on it
+    // he catches; a stretch on the run with a gunner in his face is a muff (a small wobble for the bounce off the hands)
+    const ball = this.ball, thr = this.D.filter(q => q.upright()).map(q => ({ q, dd: Math.hypot(q.p.x - r.p.x, q.p.z - r.p.z) })).sort((a, b) => a.dd - b.dd)[0];
+    const close = thr ? cl((3 - thr.dd) / 2.2, 0, 1) * cl(((thr.q.vel.x * (r.p.x - thr.q.p.x) + thr.q.vel.z * (r.p.z - thr.q.p.z)) / (thr.dd || 1)) / 6, 0.3, 1) : 0;
+    const reachK = Math.max(0, d - 0.7), runK = Math.max(0, len2(r.vel) - 2.5) / 6, see = this.seeBall(r, ball, true), w = this.env.wind ? Math.hypot(this.env.wind.x, this.env.wind.z) : 0;
+    const q = r.hands - 0.63 - reachK * 0.35 - runK * 0.12 - close * 0.16 * (1.3 - r.A.awr / 100) - (1 - see) * 0.25 - (this.env.wet ? 0.06 : 0) - Math.min(0.06, w * 0.006) - (this.ret.kind === 'punt' ? 0.03 : 0) + this.gauss() * 0.05;
+    if (!r.upright() || q < 0) { this.fumbler = r; this.act(r, 'catch', { bob: true }); this.emit(`${r.name} muffs the kick!`, 'bad'); const hv = Math.hypot(ball.v.x, ball.v.z) || 1;
+      this.ball = { state: 'loose', p: V3(r.p.x, 0.9, r.p.z), v: V3(ball.v.x / hv * 1.2 + r.vel.x * 0.4, 1.6 + Math.min(1.5, -ball.v.y * 0.12), ball.v.z / hv * 1.2 + r.vel.z * 0.4), rot: V3(0, 0, 0), spin: V3(6, 2, 6), looseT: 0 }; return; }
+    this.act(r, 'catch', { hi: ball.p.y > 1.9 }); this.carrier = r; this.catchT = this.t; r.role = 'carrier'; r.secureT = 0.2; r.propK = d > 1.2 ? 0.45 : 0.75; r.ballSide = r.p.x > 0 ? 1 : -1;
     this.ball = { state: 'held', p: B.p, v: V3(0, 0, 0), rot: V3(0, 0, 0), spin: V3(0, 0, 0) };
     for (const q of this.D) q.runRead = this.t; this.emit(`${r.name} fields it`, 'info');
   }
@@ -496,7 +505,8 @@ class Play {
     const c = this.carrier, uc = this.controlled(), inp = this.input;
     if (this.qb.windup) this.windupStep(this.qb, dt);
     const tkU = this.chaseOn() ? this.userO : this.userD;
-    if (tkU && inp.tackle) { inp.tackle = false; const p = tkU, cc = this.carrier; if (cc && cc.unit !== p.unit && p !== cc && p.upright() && p.cooldown <= 0 && !p.engaged && this.facing(p, cc) > -0.6) { const dd = Math.hypot(cc.p.x - p.p.x, cc.p.z - p.p.z); if (dd < 3.4) this.startLunge(p, cc, dd > 2.1); } }
+    if (tkU && inp.tackle) this.userTackle(tkU);
+    if (tkU && inp.shed) this.userShed(tkU);
     if (this.pass && !this.thrown && c === this.qb && !this.pressured && this.liveT > 0.3 && this.rushDist(this.qb) < 2.0) this.pressured = true;
     if (uc === this.qb && this.pass && !this.thrown && !this.scramble && this.qb.p.z > this.losZ + 0.4) { this.scramble = true; this.kind = 'scramble'; this.emit(`${this.qb.name} scrambles`, 'info'); }
     // the QB has left the pocket (outside the tackle box, or climbing toward the line with the ball): from here the defense plays him as a runner too
@@ -526,9 +536,10 @@ class Play {
     if (p.lungeT > 0) { locomote(p, p.lungeVel, dt, env, { lunge: true }); slewHeading(p, Math.atan2(p.lungeDir.x, p.lungeDir.z), 8, dt); return; }
     let des;
     const qbPocket = p === this.qb && this.pass && !this.thrown && !this.scramble, dm = p !== this.carrier && (this.carrier ? this.carrier.unit !== p.unit : p.unit === 'D');
-    if (m > 0.15) des = v2(inp.x / Math.max(1, m) * p.vmax * Math.min(1, m * 1.25), inp.z / Math.max(1, m) * p.vmax * Math.min(1, m * 1.25));
+    const spd = this.userPace(p, inp, m, dt);
+    if (m > 0.15) des = v2(inp.x / Math.max(1, m) * p.vmax * Math.min(1, m * 1.25) * spd, inp.z / Math.max(1, m) * p.vmax * Math.min(1, m * 1.25) * spd);
     else if (qbPocket) { if (this.qbStartZ === undefined) this.qbStartZ = p.p.z; if (!this.qbSetZ) this.qbSetZ = this.qbStartZ < this.losZ - 3.5 ? (this.losZ - this.qbStartZ) + 1.6 : 6.4; const dz = (this.losZ - this.qbSetZ) - p.p.z; des = Math.abs(dz) > 0.25 && this.liveT < 1.6 ? v2(0, Math.sign(dz) * Math.min(5.5, Math.abs(dz) * 4)) : v2(); }
-    else if (p === this.carrier) { const sp = len2(p.vel), dz = p.unit === 'O' ? 1 : -1; des = sp > 2 ? v2(p.vel.x / sp * p.vmax * 0.35, dz * p.vmax) : v2(0, dz * p.vmax); }  // let go = keep running downfield
+    else if (p === this.carrier) { const sp = len2(p.vel), dz = p.unit === 'O' ? 1 : -1; des = sp > 2 ? v2(p.vel.x / sp * p.vmax * 0.35 * spd, dz * p.vmax * spd) : v2(0, dz * p.vmax * spd); }  // let go = keep running downfield
     else des = v2();
     if (p === this.carrier) this.applyMoves(p, inp, des);
     if (p.jukeT > 0) { des = v2(p.vel.x * 0.55 + p.jukeDir.x * 4.5, p.vel.z * 0.55 + p.jukeDir.z * 4.5); const k = Math.sin(Math.PI * (1 - p.jukeT / 0.24)); p.fakeLean = v2(p.jukeDir.x * 0.28 * k, p.jukeDir.z * 0.28 * k); } else p.fakeLean = v2();
@@ -538,9 +549,18 @@ class Play {
     const near = this.nearestFoe(p, 3.2);
     p.crouchT = p.truckT > 0 ? 0.6 : (dm && near && near.dist < 3) ? 0.55 : near && near.dist < 2 ? 0.18 : 0.04;
     locomote(p, des, dt, env, { user: true });
-    if (dm && near && near.dist < 1.7 && this.carrier && near.d === this.carrier && p.cooldown <= 0 && !p.engaged && !p.bondBy && this.facing(p, this.carrier) > -0.25) this.startLunge(p, this.carrier, false);
-    if (inp.tackle && dm) { inp.tackle = false; const cc = this.carrier; if (cc && cc.unit !== p.unit) { const dd = Math.hypot(cc.p.x - p.p.x, cc.p.z - p.p.z); if (dd < 3.4 && p.cooldown <= 0 && this.facing(p, cc) > -0.6) this.startLunge(p, cc, dd > 2.1); } }
+    if (dm && near && near.dist < 1.7 && this.carrier && near.d === this.carrier && p.cooldown <= 0 && !p.engaged && !p.bondBy && !(p.lungeT > 0) && this.facing(p, this.carrier) > -0.25) this.startLunge(p, this.carrier, false, 'wrap');
+    if (inp.tackle && dm) this.userTackle(p);
     this.faceMove(p, dt, qbPocket);
+  }
+  // run speed under your thumb: the stick sets it (a light push is a jog, a full push a hard run); flat out is the Sprint (Shift, or the
+  // stick pushed out past its ring), and a sprint burns his wind: about five seconds of it, then he is back to a hard run until he gets it back
+  userPace(p, inp, m, dt) {
+    if (p.stam == null) p.stam = 1;
+    const want = !!inp.sprint && m > 0.5;
+    if (want && len2(p.vel) > p.vmax * 0.8) p.stam = Math.max(0, p.stam - dt / 5.5); else if (!want) p.stam = Math.min(1, p.stam + dt * 0.12);
+    p.sprinting = want && p.stam > 0.02;
+    return want ? 0.92 + 0.08 * cl(p.stam / 0.3, 0, 1) : 0.92;
   }
   faceMove(p, dt, qbPocket) {
     if (!p.upright()) return;
@@ -558,16 +578,36 @@ class Play {
     if (inp.juke && c.jukeT <= 0 && c.spinT <= 0) {
       const vd = sp > 1 ? v2(c.vel.x / sp, c.vel.z / sp) : v2(0, c.unit === 'O' ? 1 : -1), perp = v2(-vd.z, vd.x);
       let s = Math.sign(inp.x * perp.x + inp.z * perp.z); if (Math.abs(inp.x * perp.x + inp.z * perp.z) < 0.15) s = inp.jukeSide || (this.r() < 0.5 ? 1 : -1);
-      c.jukeDir = v2(-perp.x * s, -perp.z * s); c.jukeT = 0.24; this.add(c, '_jukes');
-      // the man in front has to guess: elusive backs freeze him
+      c.jukeDir = v2(-perp.x * s, -perp.z * s); c.jukeT = 0.24; this.add(c, '_jukes'); this.act(c, 'juke', { side: s });
+      // the man in front reads the jab (no guessing roll): see jukeRead
       const b = this.nearestFoe(c, 3.6, true);
-      if (b && b.d.upright() && !b.d.engaged) { const pj = 0.24 +((c.A.elu + c.A.agi) / 2 - (b.d.A.tak + b.d.A.awr) / 2) / 85 + (c.tr.includes('juke') ? 0.12 : 0) - (b.d.tr.includes('surehands_t') ? 0.1 : 0);
-        if (this.r() < cl(pj, 0.06, 0.6)) { b.d.stun = Math.max(b.d.stun, 0.5); b.d.cooldown = Math.max(b.d.cooldown, 0.55); b.d.seenV = v2(-c.jukeDir.x * 4, -c.jukeDir.z * 4); this.emit(`${c.name} jukes ${b.d.name}`, 'good'); } }
+      if (b && b.d.upright() && !b.d.engaged && !b.d.bondBy && b.d !== this.userD) this.jukeRead(c, b.d, b.dist);
     }
-    if (inp.spin && c.spinT <= 0) { c.spinT = 0.5; c.spinSign = this.r() < 0.5 ? 1 : -1; }
-    if (inp.stiff && c.stiffT <= 0) { c.stiffT = 0.45; const n = this.nearestFoe(c, 2.2); c.stiffTarget = n ? n.d : null; }
-    if (inp.truck && c.truckT <= 0) { c.truckT = 0.7; }
+    // a spin goes away from the man on him (his arms slide off the runner's back)
+    if (inp.spin && c.spinT <= 0) { const n = this.nearestFoe(c, 2.6), r = c.right(); c.spinT = 0.5; c.spinSign = n ? (((n.d.p.x - c.p.x) * r.x + (n.d.p.z - c.p.z) * r.z) > 0 ? 1 : -1) : (inp.x * r.x + inp.z * r.z > 0 ? -1 : 1); this.act(c, 'spin', { dir: c.spinSign }); }
+    if (inp.stiff && c.stiffT <= 0) { c.stiffT = 0.45; const n = this.nearestFoe(c, 2.2); c.stiffTarget = n ? n.d : null; this.act(c, 'stiff', { on: n ? n.d.id : null }); }
+    if (inp.truck && c.truckT <= 0) { c.truckT = 0.7; this.act(c, 'truck'); }
     inp.juke = inp.spin = inp.stiff = inp.truck = false;
+  }
+  // The jab shows him one way (fakeDir) and the runner goes the other. How far the defender goes with it comes from his state, not a roll:
+  // a man flying in (closing fast, up high, not squared, not broken down) is committed and his own momentum carries him; a patient man
+  // squared up in front reads the hips and barely moves. The sell is the runner's (elusiveness, quickness, how close he lets him come);
+  // the read is the defender's (tackling, awareness, and how smart this defense is). The bite moves his eyes (what he thinks the runner is
+  // doing) and plants him toward the fake for a beat; a big bite up close is a lunge at the fake. Then accel / agility decide the rest.
+  jukeRead(c, d, dist) {
+    const nx = (c.p.x - d.p.x) / (dist || 1), nz = (c.p.z - d.p.z) / (dist || 1), closing = (d.vel.x - c.vel.x) * nx + (d.vel.z - c.vel.z) * nz, dsp = len2(d.vel);
+    const square = cl(this.facing(d, c), 0, 1), broke = d.crouch > 0.45 && dsp < 5.5;
+    const commit = cl((closing - 2) / 5, 0, 1) * 0.45 + cl((dsp - 3) / 5, 0, 1) * 0.25 + (broke ? 0 : 0.2) + (1 - square) * 0.25;
+    const sweet = dist < 1.1 ? 0.35 : dist < 1.6 ? 0.8 : dist < 2.8 ? 1 : cl(1 - (dist - 2.8) / 1, 0, 1);       // too close: he is already on him; too far: time to see it
+    const sell = (0.5 + ((c.A.elu * 0.6 + c.A.agi * 0.4) - 65) / 60 + (c.tr.includes('juke') ? 0.15 : 0)) * sweet;
+    const read = 0.5 + ((d.A.tak * 0.4 + d.A.awr * 0.6) - 65) / 60 + (d.tr.includes('surehands_t') ? 0.12 : 0) + ((this.iq || 0.85) - 0.85) * 0.6;
+    const bite = cl(sell * (0.35 + commit) - read * 0.45, 0, 1); d.jukeBite = bite;
+    if (bite <= 0.02) return;
+    const fx = -c.jukeDir.x, fz = -c.jukeDir.z, sp = len2(c.vel);
+    d.seenV = v2(lp(d.seenV.x, c.vel.x * 0.6 + fx * Math.max(4, sp * 0.6), bite), lp(d.seenV.z, c.vel.z * 0.6 + fz * Math.max(4, sp * 0.6), bite));
+    d.bite = { until: this.t + 0.1 + 0.35 * bite, dir: v2(fx, fz), k: bite };
+    if (bite > 0.6 && dist < 2.4 && d.cooldown <= 0 && !(d.lungeT > 0)) { d.lungeSeen = null; this.startLunge(d, c, false, 'arm', v2(c.vel.x * 0.6 + fx * 4, c.vel.z * 0.6 + fz * 4)); }
+    if (bite > 0.4) this.emit(`${c.name} jukes ${d.name}`, 'good');
   }
   foes(p) { return p.unit === 'O' ? this.D : this.O; }
   mates(p) { return p.unit === 'O' ? this.O : this.D; }
@@ -634,8 +674,9 @@ class Play {
     // the defense reads the throwing motion: note where it is going so the nearest defenders can break before the release
     if (!this.windSpot && q.windTarget && q.windTarget.spot) { this.windSpot = v2(q.windTarget.p.x, q.windTarget.p.z); this.windT = this.t; }
     if (!this.windSpot && q.windTarget && q.windTarget !== 'away' && q.windTarget.p) { const r = q.windTarget, d0 = Math.hypot(r.p.x - q.p.x, r.p.z - q.p.z); this.windSpot = this.predictRoute(r, d0 / (q.arm * 0.9) + q.windup); this.windT = this.t; }
+    if (!q.handsSeen && q.windTarget !== 'away') { q.handsSeen = true; this.handsUp(q); }
     q.windup -= dt; q.vel.x *= Math.exp(-dt * 6); q.vel.z *= Math.exp(-dt * 6);
-    if (q.windup <= 0) { q.windup = 0; if (q.windTarget === 'away') this.throwAway(q); else if (q.windTarget && q.windTarget.spot) this.launchSpot(q.windTarget.p); else if (q.windTarget) this.launch(q.windTarget); }
+    if (q.windup <= 0) { q.windup = 0; if (q.windTarget === 'away') this.throwAway(q); else if (q.windTarget && q.windTarget.spot) this.launchSpot({ x: q.windTarget.p.x, z: q.windTarget.p.z, touch: q.windTarget.touch }); else if (q.windTarget) this.launch(q.windTarget); }
   }
   // the closest free rusher (m): how much time the QB thinks he has (pressureOn below is the 0..1 pressure that shakes his throw)
   rushDist(q) { let m = 99; for (const d of this.D) { if (d.bondBy || !d.upright()) continue; m = Math.min(m, Math.hypot(d.p.x - q.p.x, d.p.z - q.p.z)); } return m; }
@@ -648,10 +689,26 @@ class Play {
   // quick release from awareness (a 50 holds it ~0.07 s longer than a 95)
   windupFor(q) { return cl(0.25 - q.A.awr * 0.0015, 0.1, 0.22); }
   // how far a throw strays: distance, accuracy rating, a throw at the edge of his arm, pressure (awareness keeps him calm), throwing on the move
-  throwSigma(q, d, pressure, user) {
+  throwSigma(q, d, pressure, user, mech) {
     const A = q.A, gen = q.tr.includes('general') ? 0.65 : 1, base = 0.22 + d * 0.03 + Math.max(0, d - 16) * 0.035, strain = 1 + Math.max(0, d / (q.range || 55) - 0.78) * 1.6;
-    const press = 1 + pressure * cl(1.95 - A.awr / 100, 0.9, 1.6) * gen, moving = len2(q.vel) > 3 ? 1.08 + Math.max(0, 88 - A.tha) / 110 + Math.max(0, 80 - A.awr) / 250 : 1;
-    return base * (q.accK || 0.9) * strain * press * moving * (user ? 0.75 : 1);
+    const press = 1 + pressure * cl(1.95 - A.awr / 100, 0.9, 1.6) * gen * 0.8, mk = mech ? mech.k : 1;
+    return base * (q.accK || 0.9) * strain * press * mk * (user ? 0.75 : 1);
+  }
+  // the throw's mechanics at the release: a set platform; on the run, fine in stride toward the target but worse the more it goes across
+  // his movement (worst back across his body, with nothing behind it); shoulders not turned to it; a rusher in his face (no step into
+  // the throw); a hit as he lets it go (a duck). k scales the scatter, vk the ball speed.
+  throwMech(q, L) {
+    const dx = L.x - q.p.x, dz = L.z - q.p.z, dm = Math.hypot(dx, dz) || 1, ux = dx / dm, uz = dz / dm, A = q.A, sp = len2(q.vel);
+    const mv = cl((sp - 1.2) / Math.max(1, q.vmax - 1.2), 0, 1), along = sp > 0.5 ? (q.vel.x * ux + q.vel.z * uz) / sp : 1, f = q.fwd(), face = f.x * ux + f.z * uz;
+    let k = (1 + mv * (0.22 + 0.6 * cl((0.6 - along) / 1.6, 0, 1)) * cl(1.35 - A.tha / 200 - A.awr / 400, 0.5, 1.1)) * (1 + Math.max(0, 0.55 - face) * 0.15), vk = 1 - mv * Math.max(0, -along) * 0.12;
+    let lane = 0, hit = null;
+    for (const d of this.D) { if (!d.upright()) continue; const ex = d.p.x - q.p.x, ez = d.p.z - q.p.z, ed = Math.hypot(ex, ez) || 1e-6; if (ed > 3) continue;
+      const closing = ((d.vel.x - q.vel.x) * -ex + (d.vel.z - q.vel.z) * -ez) / ed;
+      if (d.wrapped || d.engaged || (ed < 1.05 && closing > 1.2 && !d.bondBy)) hit = d;
+      if (!d.bondBy && (ex * ux + ez * uz) / ed > 0.3) lane = Math.max(lane, 1 - ed / 3); }
+    if (lane) { k *= 1 + lane * 0.25; vk *= 1 - lane * 0.08; }
+    if (hit) { k *= 2.2; vk *= 0.72; }
+    return { k, vk, hit, lane, mv, along };
   }
   pressureOn(q) { let pressure = 0; for (const d of this.D) { if (d.bondBy || !d.upright()) continue; const dd = Math.hypot(d.p.x - q.p.x, d.p.z - q.p.z); if (dd < 3) pressure = Math.max(pressure, 1 - dd / 3); } return pressure; }
   rbPreAI(rb, dt, env) {
@@ -678,9 +735,10 @@ class Play {
     }
     // moves when contact is coming
     const n = this.nearestFoe(c, 2.6, true);
-    if (n && c.upright() && c.moveCd <= 0 && !n.d.bondBy) {
+    const sp0 = len2(c.vel), inPath = n && sp0 > 2 && ((n.d.p.x - c.p.x) * c.vel.x + (n.d.p.z - c.p.z) * c.vel.z) / (sp0 * Math.max(0.5, n.dist)) > 0.5, closing = n ? ((n.d.vel.x - c.vel.x) * (c.p.x - n.d.p.x) + (n.d.vel.z - c.vel.z) * (c.p.z - n.d.p.z)) / Math.max(0.5, n.dist) : 0;
+    if (n && c.upright() && !(c.moveCd > 0) && !n.d.bondBy && inPath && closing > 1.5 && n.dist > 1.1) {     // a move on the man in his way, coming at him (not on every man near him)
       c.moveCd = 0.3; const A = c.A, skill = (A.awr + A.elu) / 200;
-      if (this.r() < 0.28 + 0.3 * skill) {
+      if (this.r() < 0.28 + 0.3 * skill) { c.moveCd = 0.9;
         const power = (A.btk + A.str) / 2, shift = (A.elu + A.agi) / 2, r = this.r();
         if (shift > power + 4 ? r < 0.7 : r < 0.3) { inp.juke = true; inp.jukeSide = Math.sign((c.p.x - n.d.p.x) * dirZ) || 1; }
         else if (c.posName !== 'QB' && r < 0.85) { if (power > 75 && n.dist < 1.8) inp.truck = true; else inp.stiff = true; }
@@ -965,10 +1023,19 @@ class Play {
     const tx2 = L.x - d.p.x, tz2 = L.z + 0.9 - d.p.z, m2 = Math.hypot(tx2, tz2) || 1, sp = m2 > 1.2 ? d.vmax : Math.min(d.vmax, m2 * 3);
     locomote(d, v2(tx2 / m2 * sp, tz2 / m2 * sp), dt, env); slewHeading(d, Math.atan2(dx, dz), 8, dt); d.crouchT = 0.05;
     // at the catch point: get a hand on it (and go up for it if the receiver does)
-    if (eta < 0.34 && m < 1.7 && !d.swatTry && d.upright()) { d.swatTry = true; if (this.r() < 0.5 + ((d.A.mcv + d.A.zcv) / 2 - 65) / 120 + (d.jump || 0) * 0.25) { d.swatT = 0.38; if (this.ball.high || this.r() < 0.35) this.jump(d); } }
+    // (no roll: he swings when he reads it getting there, a poorly aware man a beat early; the hands reach it or they don't, see airStep)
+    if (eta < 0.2 + Math.max(0, 80 - (d.A.awr || 60)) / 300 && m < 1.7 && !d.swatTry && d.upright()) { d.swatTry = true; d.swatT = 0.38; this.act(d, 'swat'); if (this.ball.high && m < 1.3) this.jump(d); }
   }
   // a jump: airborne for half a second, height from his jumping rating
-  jump(p) { if (p.jumpT > 0 || !p.upright()) return; p.jumpT = 0.52; p.jumpH = cl(0.28 + ((p.A.jmp || 60) - 50) / 220, 0.2, 0.55); }
+  jump(p) { if (p.jumpT > 0 || !p.upright()) return; p.jumpT = 0.52; p.jumpH = cl(0.28 + ((p.A.jmp || 60) - 50) / 220, 0.2, 0.55); if (!(p.act && this.t - p.act.t0 < 0.05)) this.act(p, 'jump'); }
+  // the passer starts his throw: a rusher in front of him who sees it (facing him, the ball on his side) gets his hands up, and goes up
+  // if he is free; whether it is batted is the ball's path against his hands (airStep)
+  handsUp(q) {
+    const T = q.windTarget, tx = T && T.p ? T.p.x : q.p.x, tz = T && T.p ? T.p.z : q.p.z + 10, ux = tx - q.p.x, uz = tz - q.p.z, um = Math.hypot(ux, uz) || 1;
+    for (const d of this.D) { if (!d.upright() || !(d.job === 'rush' || d.dl)) continue; const ex = d.p.x - q.p.x, ez = d.p.z - q.p.z, ed = Math.hypot(ex, ez) || 1e-6;
+      if (ed > 2.6 || (ex * ux + ez * uz) / (ed * um) < 0.55 || this.facing(d, q) < 0.4) continue;
+      d.swatT = 0.45; this.act(d, 'swat', { bat: true }); if (!d.bondBy && ed < 2.2 && (d.A.awr || 60) + (d.A.jmp || 60) > 110) this.jump(d); }
+  }
   // receivers play the ball: time the run to where it comes down, attack it on its line, eyes and hands to it, go up when it is contested
   playsBall(r) { const B = this.ball; if (!this.air || !B.land || !r.upright() || r.ol || r === this.qb) return false; if (B.target === r) return true; const eta = Math.max(0.05, B.T - B.t), dl = Math.hypot(B.land.x - r.p.x, B.land.z - r.p.z); if (eta < 1.4 && dl < 4.5) return true;
     if (r.deepR && !B.away && (B.land.z - r.p.z) > -2 && Math.abs(B.land.x - r.p.x) < 9 && dl / eta < r.vmax * 1.12 && (!B.target || !B.target.upright() || Math.hypot(B.target.p.x - B.land.x, B.target.p.z - B.land.z) > dl)) return true;
@@ -981,6 +1048,15 @@ class Play {
     const vx = r.vel.x, vz = r.vel.z, vs = Math.hypot(vx, vz), away = vs > 4 && (vx * ux + vz * uz) / vs > 0.55;      // running away from the QB: over-the-shoulder catch in stride
     slewHeading(r, away ? Math.atan2(vx, vz) : eta < 0.7 ? Math.atan2(-ux, -uz) : Math.atan2(dx, dz), 9, dt);
     if (eta < 0.3 && m < 1.5 && (B.high || this.D.some(d => d.upright() && Math.hypot(d.p.x - B.land.x, d.p.z - B.land.z) < 1.9))) this.jump(r);
+    this.layout(r, B, eta);
+  }
+  // a ball just beyond where he will be: he lays out for it (low, arms long; he hits the turf after). Only for a ball he can't run under.
+  layout(r, B, eta) {
+    if (r.layT > 0 || r.layDir || !r.upright() || r.jumpY > 0.05 || eta > 0.3 || eta < 0.06 || !(B.target === r || B.tip) || r === this.userO) return;
+    const px = r.p.x + r.vel.x * eta, pz = r.p.z + r.vel.z * eta, S = r.size || 1, gap = Math.hypot(B.land.x - px, B.land.z - pz);
+    if (gap < 0.8 * S || gap > 2.0 * S) return;
+    const dx = B.land.x - r.p.x, dz = B.land.z - r.p.z, dm = Math.hypot(dx, dz) || 1; r.layT = 0.45; r.layDir = v2(dx / dm, dz / dm);
+    r.vel.x += r.layDir.x * 2.4; r.vel.z += r.layDir.z * 2.4; this.act(r, 'catch', { dive: true });
   }
   looseAI(p, dt, env) { const b = this.ball.p, dx = b.x - p.p.x, dz = b.z - p.p.z, m = Math.hypot(dx, dz) || 1, ranked = this.players.filter(x => x.unit === p.unit && x.upright()).sort((a, bb) => Math.hypot(a.p.x - b.x, a.p.z - b.z) - Math.hypot(bb.p.x - b.x, bb.p.z - b.z));
     if (ranked.indexOf(p) < 3) { locomote(p, v2(dx / m * p.vmax, dz / m * p.vmax), dt, env); p.crouchT = m < 2 ? 0.6 : 0.1; slewHeading(p, Math.atan2(dx, dz), 8, dt); } else locomote(p, v2(dx / m * 3, dz / m * 3), dt, env); }
@@ -1034,6 +1110,8 @@ class Play {
     let cx = pX * kP + na.x * sAl, cz = pZ * kP + na.z * sAl;
     const w = sstep(2.2, 5.5, dist);
     let dx = lp(cx, fx, w), dz = lp(cz, fz, w);
+    const bit = d.bite && this.t < d.bite.until ? d.bite : null;     // he bit on a juke: planted toward the fake for a beat (jukeRead)
+    if (bit) { dx = lp(dx, d.vel.x + bit.dir.x * 3, bit.k * 0.8); dz = lp(dz, d.vel.z + bit.dir.z * 3, bit.k * 0.8); }
     // break down: closing on him head-on, he gathers himself (short steps, square, under control) so a cut doesn't send him flying past;
     // the faster they are coming together the earlier he starts. A runner going away or across is not slowed for, and with help close by he doesn't wait (gang tackle).
     if (dist < 7 && dist > 2 && iq > 0 && !this.mates(d).some(m => m !== d && m.upright() && !m.bondBy && !m.wrapped && Math.hypot(m.p.x - c.p.x, m.p.z - c.p.z) < dist + 1.5)) { const nx = toC.x / dist, nz = toC.z / dist, own = dx * nx + dz * nz, theirs = V.x * nx + V.z * nz, vOk = Math.sqrt(2 * 8 * Math.max(0, dist - 1.0)) + 3.5 + 2 * (1 - Math.min(1, iq));
@@ -1046,7 +1124,7 @@ class Play {
       if (!d.engaged && d.cooldown <= 0 && !(d.diveCd > 0) && dist > 1.3 && dist < 2.2 && away > 1.5 && closing < 0.8 && closing > -1.5 && this.facing(d, c) > -0.1 && this.lastLine(d, c)) { d.diveCd = 1.2; if (this.r() < 0.6) { this.startLunge(d, c, true); return; } } }
     d.crouchT = dist < 3.2 ? 0.55 : dist < 6 ? 0.22 : 0.03;
     locomote(d, v2(dx, dz), dt, env);
-    if (d.cooldown <= 0 && !d.engaged && d.disengageT <= 0 && this.facing(d, c) > -0.25) { const n = v2(toC.x / dist, toC.z / dist), relLat = Math.abs((V.x - d.vel.x) * n.z - (V.z - d.vel.z) * n.x), side = Math.abs(n.x * V.z - n.z * V.x) / (len2(V) || 1);
+    if (d.cooldown <= 0 && !d.engaged && d.disengageT <= 0 && this.facing(d, c) > -0.25 && !(bit && bit.k > 0.3)) { const n = v2(toC.x / dist, toC.z / dist), relLat = Math.abs((V.x - d.vel.x) * n.z - (V.z - d.vel.z) * n.x), side = Math.abs(n.x * V.z - n.z * V.x) / (len2(V) || 1);
       // square up and fire inside 1.7 m; from alongside (runner level with him) he can reach out a little further
       const closingNow0 = (d.vel.x * n.x + d.vel.z * n.z) - (V.x * n.x + V.z * n.z);
       if ((dist < 1.0 && relLat < 3.0) || (dist < 1.3 && relLat < 2.6 && closingNow0 > 0.6) || (dist < 1.55 && relLat < 2.4 && closingNow0 > 1.5) || (dist < 1.75 && side > 0.75 && relLat < 2.2 && len2(V) > 4 && closingNow0 > 0)) { this.startLunge(d, c, false); return; }
@@ -1060,23 +1138,31 @@ class Play {
   facing(d, c) { const fx = Math.sin(d.heading), fz = Math.cos(d.heading), dx = c.p.x - d.p.x, dz = c.p.z - d.p.z, m = Math.hypot(dx, dz) || 1; return (fx * dx + fz * dz) / m; }
   lastLine(d, c) { const dirZ = c.unit === 'O' ? 1 : -1; const nearGoal = c.unit === 'O' ? FIELD.goalZ - c.p.z < 9 : c.p.z < 9; if (nearGoal) return true;
     for (const m of this.mates(d)) { if (m === d || !m.upright()) continue; if ((m.p.z - c.p.z) * dirZ > 0 && Math.hypot(m.p.x - c.p.x, m.p.z - c.p.z) < 9) return false; } return true; }
-  startLunge(d, c, dive) {
-    const lt = dive ? 0.42 : 0.24, V = d.seenV.x || d.seenV.z ? d.seenV : c.vel, px = c.p.x + V.x * lt - d.p.x, pz = c.p.z + V.z * lt - d.p.z, pm = Math.hypot(px, pz) || 1;
-    d.lungeDir = v2(px / pm, pz / pm); const ls = len2(d.vel) + (dive ? 2.4 : 3.2); d.lungeVel = v2(d.lungeDir.x * ls, d.lungeDir.z * ls); d.lungeT = dive ? 0.42 : 0.36; d.lungeSeen = v2(V.x, V.z);
+  // The tackle. style: 'wrap' (sure: square, arms around, drive through the thighs), 'shoulder' (the big hit: up high, all the speed he
+  // has; more fumbles, more bounce-offs), 'drive' (shoulder into the waist and run the feet), 'arm' (side-on, a reach), 'dive' (leave the
+  // feet), 'ankle' (a dive at the legs from behind). You pick it (Tackle / Hit / Dive); the CPU picks from where he is and who he is.
+  // aimV: the velocity he thinks the runner has (a man biting on a juke lunges at the fake)
+  startLunge(d, c, dive, style, aimV) {
     const toC = Math.hypot(c.p.x - d.p.x, c.p.z - d.p.z), n = v2((c.p.x - d.p.x) / (toC || 1), (c.p.z - d.p.z) / (toC || 1)), closing = -((c.vel.x - d.vel.x) * n.x + (c.vel.z - d.vel.z) * n.z);
-    d.brokeDown = !dive && d.crouch > 0.45 && closing < 7.5; d.diving = dive;
-    if (dive) { d.contactH = 0.38; d.om.x += d.lungeDir.x * 3.0; d.om.z += d.lungeDir.z * 3.0; d.reflexT = 0.4; }
-    else { const r = this.r(); d.contactH = d.brokeDown ? (r < 0.55 ? 0.62 : 0.92) : (r < 0.5 ? 1.22 : 0.92); const lat = c.vel.x * d.lungeDir.z - c.vel.z * d.lungeDir.x; d.headOffset = -Math.sign(lat || 1) * 0.35; }
+    const from = (c.vel.x * n.x + c.vel.z * n.z) > 2 && len2(c.vel) > 3;      // the runner is going away from him: from behind
+    if (!style) { const A = d.A, pw = ((A.pow || A.str) + A.str) / 2, face = this.facing(d, c);
+      style = dive ? (from ? 'ankle' : 'dive') : face < 0.35 ? 'arm' : d.crouch > 0.45 && closing < 7.5 ? (A.tak >= pw - 4 ? 'wrap' : 'drive') : pw > 72 && closing > 4.5 && face > 0.7 && !this.lastLine(d, c) ? 'shoulder' : 'wrap'; }
+    dive = dive || style === 'dive' || style === 'ankle';
+    const lt = dive ? 0.42 : 0.24, V = aimV || (d.seenV.x || d.seenV.z ? d.seenV : c.vel), px = c.p.x + V.x * lt - d.p.x, pz = c.p.z + V.z * lt - d.p.z, pm = Math.hypot(px, pz) || 1;
+    d.lungeDir = v2(px / pm, pz / pm); const ls = len2(d.vel) + (dive ? 2.4 : style === 'shoulder' ? 3.9 : style === 'wrap' ? 2.8 : 3.2); d.lungeVel = v2(d.lungeDir.x * ls, d.lungeDir.z * ls); d.lungeT = dive ? 0.42 : 0.36; d.lungeSeen = v2(V.x, V.z); d.lungeFake = !!aimV;
+    d.brokeDown = !dive && d.crouch > 0.45 && closing < 7.5; d.diving = dive; d.tkStyle = style; this.act(d, 'tackle', { style, on: c.id });
+    if (dive) { d.contactH = style === 'ankle' ? 0.3 : 0.38; d.om.x += d.lungeDir.x * 3.0; d.om.z += d.lungeDir.z * 3.0; d.reflexT = 0.4; }
+    else { d.contactH = style === 'shoulder' ? 1.18 : style === 'drive' ? 0.92 : style === 'arm' ? 1.05 : d.brokeDown ? 0.7 : 0.95; const lat = c.vel.x * d.lungeDir.z - c.vel.z * d.lungeDir.x; d.headOffset = -Math.sign(lat || 1) * 0.35; }
   }
   // the lunge is a burst of closing speed on top of the runner's velocity, re-aimed as he goes; a sharp cut can still beat it
   lungeStep(d, c, dt, env) {
-    const k = Math.min(1, dt * (4 + d.A.agi / 25) * (d.diving ? 0.45 : 1)), ax = c.p.x + c.vel.x * 0.08 - d.p.x, az = c.p.z + c.vel.z * 0.08 - d.p.z, am = Math.hypot(ax, az) || 1;
+    const k = Math.min(1, dt * (4 + d.A.agi / 25) * (d.diving ? 0.45 : 1) * (d.lungeFake ? 0.3 : 1)), ax = c.p.x + c.vel.x * 0.08 - d.p.x, az = c.p.z + c.vel.z * 0.08 - d.p.z, am = Math.hypot(ax, az) || 1;
     let lx = d.lungeDir.x + (ax / am - d.lungeDir.x) * k, lz = d.lungeDir.z + (az / am - d.lungeDir.z) * k; const lm = Math.hypot(lx, lz) || 1; d.lungeDir = v2(lx / lm, lz / lm);
     const close = d.diving ? 4.0 : 3.4 + d.A.acc / 55, base = d.diving ? 0.85 : 0.97;
     d.lungeVel = v2(d.lungeSeen.x * base + d.lungeDir.x * close, d.lungeSeen.z * base + d.lungeDir.z * close);
     { const along = d.lungeVel.x * d.lungeDir.x + d.lungeVel.z * d.lungeDir.z, cur = d.vel.x * d.lungeDir.x + d.vel.z * d.lungeDir.z, need = cur + 0.9;   // a lunge never brakes him: at least his current closing speed plus a burst
       if (along < need) { d.lungeVel.x += d.lungeDir.x * (need - along); d.lungeVel.z += d.lungeDir.z * (need - along); } }
-    d.lungeSeen.x += (c.vel.x - d.lungeSeen.x) * Math.min(1, dt / 0.15); d.lungeSeen.z += (c.vel.z - d.lungeSeen.z) * Math.min(1, dt / 0.15);
+    { const ks = Math.min(1, dt / (d.lungeFake ? 0.4 : 0.15)); d.lungeSeen.x += (c.vel.x - d.lungeSeen.x) * ks; d.lungeSeen.z += (c.vel.z - d.lungeSeen.z) * ks; }
     locomote(d, d.lungeVel, dt, env, { lunge: true }); slewHeading(d, Math.atan2(d.lungeDir.x, d.lungeDir.z), 9, dt);
     if (d.lungeT <= dt + 1e-9 && !d.engaged) {     // whiff: a stumble, not a faceplant (agile players recover)
       const kk = cl(len2(d.vel) * 0.04, 0.12, 0.4) * (1.25 - d.A.agi / 200) * (d.diving ? 4 : 1); d.om.x += d.lungeDir.x * kk; d.om.z += d.lungeDir.z * kk; d.cooldown = 0.5; d.headOffset = 0;
@@ -1088,25 +1174,34 @@ class Play {
   throwTo(r) { const q = this.qb; if (!(this.pass && !this.thrown && this.carrier === q && !this.scramble && q.upright() && !q.windup) || this.phase !== 'live' || this.ball.state !== 'held') return false; if (q.p.z > this.losZ + 0.3) return false; if (this.foes(q).some(d => d.wrapped)) return false; q.windup = this.windupFor(q); q.windTarget = r; q.throwAnim = 0.45; return true; }
   // user passing (drag back to aim): can he throw right now, the flight to an aim point, and the throw itself
   canThrow() { const q = this.qb; return this.phase === 'live' && this.pass && !this.thrown && this.carrier === q && !this.scramble && q.upright() && !q.windup && this.ball.state === 'held' && q.p.z <= this.losZ + 0.3 && !this.foes(q).some(d => d.wrapped); }
-  spotFlight(x, z) {
-    const q = this.qb, hand = this.handPos(q, 0), mx = this.maxThrow(q); let dx = x - hand.x, dz = z - hand.z; const d0 = Math.hypot(dx, dz) || 1e-6, d = Math.min(d0, mx); dx *= d / d0; dz *= d / d0;
-    const T = Math.max(0.35, d / (q.arm * 0.9)), L = v2(hand.x + dx, hand.z + dz), vy = (1.3 - hand.y + 0.5 * G * T * T) / T;
-    const out = { hand, L, T, d, v: V3(dx / T, vy, dz / T), max: mx, capped: d0 > mx + 0.5, sigma: this.throwSigma(q, d, this.pressureOn(q), true) }, wa = this.windAcc();
+  spotFlight(x, z, touch = 0.25) {
+    const q = this.qb, hand = this.handPos(q, 0), mx = this.maxThrow(q) * (1 - 0.06 * touch); let dx = x - hand.x, dz = z - hand.z; const d0 = Math.hypot(dx, dz) || 1e-6, d = Math.min(d0, mx); dx *= d / d0; dz *= d / d0;
+    const L = v2(hand.x + dx, hand.z + dz), mech = this.throwMech(q, L), T = Math.max(0.35, d / (q.arm * 0.9 * (1 - 0.4 * touch) * mech.vk)), hA = 1.25 + 0.7 * touch, vy = (hA - hand.y + 0.5 * G * T * T) / T;
+    const out = { hand, L, T, d, touch, hA, mech, v: V3(dx / T, vy, dz / T), max: mx, capped: d0 > mx + 0.5, sigma: this.throwSigma(q, d, this.pressureOn(q), true, mech) }, wa = this.windAcc();
     if (wa) { const c = this.windComp(q), k = 0.5 * T * T * (1 - c); out.wa = wa; out.v.x -= 0.5 * wa.x * T * c; out.v.z -= 0.5 * wa.z * T * c; out.L = v2(L.x + wa.x * k, L.z + wa.z * k); }     // the arc and the ring show where it really comes down
     return out;
   }
   spotTarget(L, T) { let r = null, best = 5.5; for (const p of this.receivers) { if (!p.upright()) continue; const at = this.predictRoute(p, T), m = Math.hypot(at.x - L.x, at.z - L.z) - Math.min(p.vmax * T * 0.3, 3);
       const reach = Math.hypot(L.x - p.p.x, L.z - p.p.z), late = (reach / (p.vmax * 0.97) + 0.2 - T) * p.vmax, ahead = (L.z - p.p.z) > 0 && p.deepR ? Math.max(0, late) : 99, sc = Math.min(m, ahead);
       if (sc < best) { best = sc; r = p; } } return r; }
-  throwSpot(x, z) { const q = this.qb; if (!this.canThrow()) return false; q.windup = this.windupFor(q); q.windTarget = { spot: true, p: v2(x, z) }; q.throwAnim = 0.45; return true; }
-  launchSpot(spot) {
-    const q = this.qb, f = this.spotFlight(spot.x, spot.z), hand = f.hand, T = f.T; let L = v2(f.L.x, f.L.z);
-    const sigma = this.throwSigma(q, f.d, this.pressureOn(q), true);   // you aimed it yourself: a bit tighter than the AI's read-and-throw
-    L = v2(L.x + this.gauss() * sigma * 0.8, L.z + this.gauss() * sigma);
-    const r = this.spotTarget(L, T), high = this.contestedAt(L, T), vy = ((high ? 1.8 : 1.3) - hand.y + 0.5 * G * T * T) / T;
-    this.ball = { state: 'air', p: { ...hand }, v: V3((L.x - hand.x) / T, vy, (L.z - hand.z) / T), t: 0, T, land: L, target: r, high, rot: V3(0, 0, 0), spin: V3(0, 0, 0), from: v2(q.p.x, q.p.z), fromZ: q.p.z }; this.windUp(this.ball, 1);
-    this.air = true; this.thrown = true; this.throwT = this.t; this.passer = q; this.carrier = null; this.add(q, 'pa'); if (r) this.add(r, 'tgt');
+  // touch: 0 = a bullet (flat and hard), 1 = a lob (air under it, comes down high over the top); it lands where you aimed it, which is
+  // the placement: out in front of him (lead), behind him (back shoulder), short of him (he comes back to it)
+  throwSpot(x, z, touch) { const q = this.qb; if (!this.canThrow()) return false; q.windup = this.windupFor(q); q.windTarget = { spot: true, p: v2(x, z), touch: touch == null ? 0.25 : cl(touch, 0, 1) }; q.throwAnim = 0.45; return true; }
+  // the scatter: along the throw (long / short), across it, and in height (the arrival height is part of the placement)
+  scatter(q, L, sigma, h) { const dx = L.x - q.p.x, dz = L.z - q.p.z, dm = Math.hypot(dx, dz) || 1, ux = dx / dm, uz = dz / dm, al = this.gauss() * sigma, lat = this.gauss() * sigma * 0.8;
+    return { L: v2(L.x + ux * al - uz * lat, L.z + uz * al + ux * lat), h: h + cl(this.gauss() * sigma * 0.22, -0.7, 0.7) }; }
+  fly(q, hand, L, T, h, r, o) {
+    const vy = (h - hand.y + 0.5 * G * T * T) / T;
+    this.ball = Object.assign({ state: 'air', p: { ...hand }, v: V3((L.x - hand.x) / T, vy, (L.z - hand.z) / T), t: 0, T, land: L, target: r, target0: r, rot: V3(0, 0, 0), spin: V3(0, 0, 0), from: v2(q.p.x, q.p.z), fromZ: q.p.z }, o || {});
+    this.air = true; this.thrown = true; this.throwT = this.t; this.airT0 = null; this.passer = q; this.carrier = null; this.add(q, 'pa'); if (r) this.add(r, 'tgt');
+    for (const p of this.players) { p.eyeT = 0; p.noTouchT = 0; }
     for (const d of this.D) d.react = cl(0.31 - d.A.awr / 500 - (d.posName === 'S' ? 0.06 : 0) + (this.userSide === 'O' ? this.diff.react : 0), 0.08, 0.45);
+  }
+  launchSpot(spot) {
+    const q = this.qb, touch = spot.touch == null ? 0.25 : spot.touch, f = this.spotFlight(spot.x, spot.z, touch), hand = f.hand, T = f.T;
+    const sc = this.scatter(q, f.L, f.sigma, f.hA), L = sc.L, r = this.spotTarget(L, T);
+    this.act(q, 'throw', { style: f.mech.hit ? 'side' : f.mech.mv > 0.35 ? 'run' : touch > 0.6 ? 'lob' : 'set', touch });
+    this.fly(q, hand, L, T, sc.h, r, { high: touch > 0.55, touch }); this.windUp(this.ball, 1);
     this.emit(r ? `${q.name} throws for ${r.name}` : `${q.name} lets it fly`, 'info'); this.fx.push({ kind: 'throw' }); this.relEv(q);
   }
   // will a defender be on top of the catch point when the ball gets there? then it is a jump ball, thrown up higher
@@ -1128,16 +1223,15 @@ class Play {
   windUp(B, comp) { const a = this.windAcc(); if (!a || !(B.T > 0)) return; const T = B.T, k = 0.5 * T * T * (1 - comp); B.wa = a; B.v.x -= 0.5 * a.x * T * comp; B.v.z -= 0.5 * a.z * T * comp; if (B.land && k) B.land = v2(B.land.x + a.x * k, B.land.z + a.z * k); }
   handPos(p, i) { const J = this.poses[p.id]; return J && J.arms ? J.arms[i].hand : V3(p.p.x, 1.5, p.p.z); }
   launch(r) {
-    const q = this.qb, hand = this.handPos(q, 0), vb = q.arm; let L = v2(r.p.x, r.p.z), T = 0.4;
-    for (let i = 0; i < 4; i++) { const d = Math.hypot(L.x - hand.x, L.z - hand.z); T = Math.max(0.35, d / (vb * 0.9)); L = this.predictRoute(r, T + 0.05); }
-    const dist = Math.hypot(L.x - hand.x, L.z - hand.z);
-    const sigma = this.throwSigma(q, dist, this.pressureOn(q), false);
+    const q = this.qb, hand = this.handPos(q, 0); let L = v2(r.p.x, r.p.z), T = 0.4, mech = this.throwMech(q, L);
+    const vb = q.arm * 0.9 * mech.vk;
+    for (let i = 0; i < 4; i++) { const d = Math.hypot(L.x - hand.x, L.z - hand.z); T = Math.max(0.35, d / vb); L = this.predictRoute(r, T + 0.05); }
+    const dist = Math.hypot(L.x - hand.x, L.z - hand.z); mech = this.throwMech(q, L);
+    const sigma = this.throwSigma(q, dist, this.pressureOn(q), false, mech);
     L.x = cl(L.x, -FIELD.halfW + 1.8, FIELD.halfW - 1.8);                 // QBs keep sideline throws inside, so the catch is made in bounds
-    L = v2(L.x + this.gauss() * sigma * 0.8, L.z + this.gauss() * sigma);
-    const high = this.contestedAt(L, T), catchH = high ? 1.8 : 1.3, dx = L.x - hand.x, dz = L.z - hand.z, vy = (catchH - hand.y + 0.5 * G * T * T) / T;
-    this.ball = { state: 'air', p: { ...hand }, v: V3(dx / T, vy, dz / T), t: 0, T, land: L, target: r, high, rot: V3(0, 0, 0), spin: V3(0, 0, 0), from: v2(q.p.x, q.p.z), fromZ: q.p.z }; this.windUp(this.ball, this.windComp(q));
-    this.air = true; this.thrown = true; this.throwT = this.t; this.passer = q; this.carrier = null; this.add(q, 'pa'); this.add(r, 'tgt');
-    for (const d of this.D) d.react = cl(0.31 - d.A.awr / 500 - (d.posName === 'S' ? 0.06 : 0) + (this.userSide === 'O' ? this.diff.react : 0), 0.08, 0.45);
+    const high = this.contestedAt(L, T), sc = this.scatter(q, L, sigma, high ? 1.8 : 1.3);
+    this.act(q, 'throw', { style: mech.hit ? 'side' : mech.mv > 0.35 ? 'run' : high ? 'lob' : 'set' });
+    this.fly(q, hand, sc.L, T, sc.h, r, { high }); this.windUp(this.ball, this.windComp(q));
     this.emit(`${q.name} throws for ${r.name}`, 'info'); this.fx.push({ kind: 'throw' }); this.relEv(q);
   }
   throwAway(q) { if (this.flagEv && !this.ret && q.p.z < this.losZ && Math.abs(q.p.x - this.ballX) < 4.2 && this.pressureOn(q) > 0.25) this.flagEv.push({ k: 'grd', t: this.liveT, q: q.pid, x: q.p.x, z: q.p.z, awr: q.A.awr });
@@ -1149,9 +1243,10 @@ class Play {
     if (B.state === 'snap') { B.t += dt; const q = this.qb, u = Math.min(1, B.t / 0.22), h = this.handPos(q, 0); B.p = V3(lp(B.from.x, h.x, u), lp(B.from.y, h.y, u) + Math.sin(Math.PI * u) * 0.2, lp(B.from.z, h.z, u)); if (u >= 1) { B.state = 'held'; this.carrier = q; } return; }
     if (B.state === 'air') {
       B.v.y -= G * dt; if (B.wa) { B.v.x += B.wa.x * dt; B.v.z += B.wa.z * dt; } B.p = add3(B.p, mul3(B.v, dt)); B.t += dt; B.axis = norm3(B.v); B.rot.z += 38 * dt;
-      // user defender swat / jump in the last instant of flight
-      const ud = this.userD; if (ud && this.input.swat && B.T - B.t < 0.35 && ud.upright()) { this.input.swat = false; ud.swatT = 0.35; }
-      if (B.t >= B.T - 0.01 || B.p.y < 0.25) this.catchPoint();
+      // your defender swings at it now (a swing too early is over before the ball gets there); a ball coming in high, he goes up for it
+      const ud = this.userD; if (ud && this.input.swat) { this.input.swat = false; if (ud.upright() && !ud.bondBy && !(ud.swatT > 0)) { ud.swatT = 0.35; ud.swatU = true; this.act(ud, 'swat'); if (B.land && (B.high || B.p.y > 2.2) && Math.hypot(ud.p.x - B.land.x, ud.p.z - B.land.z) < 2.2) this.jump(ud); } }
+      if (this.ret || B.away) { if (B.t >= B.T - 0.01 || B.p.y < 0.25) this.catchPoint(); return; }
+      this.airStep(dt);     // a pass: hands on the ball (see 'the ball in the air')
       return;
     }
     if (B.state === 'loose') {
@@ -1163,56 +1258,181 @@ class Play {
       if (B.looseT > 6) this.recoverFumble(this.players.slice().sort((a, b) => Math.hypot(a.p.x - B.p.x, a.p.z - B.p.z) - Math.hypot(b.p.x - B.p.x, b.p.z - B.p.z))[0]);
     }
   }
-  catchPoint() {
+  catchPoint() {      // kicks (retCatch) and throwaways: they come down where they come down; passes are played in airStep
     if (this.ret) return this.retCatch();
-    const B = this.ball, at = v2(B.p.x, B.p.z);
-    if (B.away) { this.air = false; this.ball = { state: 'dead', p: B.p, v: mul3(B.v, 0.3), rot: V3(0, 0, 0), spin: V3(4, 2, 4) }; this.endPlay('inc', 'Thrown away', null, this.losZ); return; }
-    const near = (list, base) => { let best = null, bd = 1e9; for (const p of list) { if (!p.upright() && !p.diving) continue; const J = this.poses[p.id], c = J ? J.chest : V3(p.p.x, 1.3, p.p.z); const reach = (p.size - 1) * 0.6 + (p.A.jmp - 60) / 200 + (p.swatT > 0 ? 0.35 : 0) + (p.jumpY > 0.08 ? 0.22 : 0); const d = Math.hypot(c.x - at.x, c.z - at.z) - reach - 0.1; if (d < base && d < bd) { bd = d; best = p; } } return best ? { p: best, d: bd } : null; };
-    const off = near(this.O.filter(p => p !== this.qb && !p.ol), 1.45), def = near(this.D, 1.1), lineDrive = B.p.y > 2.7 + Math.max(off ? off.p.jumpY || 0 : 0, def ? def.p.jumpY || 0 : 0) * 1.6 && !(def && def.p.swatT > 0);
-    let result = 'inc', who = null;
-    // a jump ball goes to the better hands, leaper and body: catching + jumping + strength + height against the defender's ball skills
-    const battle = off && def ? cl((off.p.jball - def.p.dball) / 45 + (off.p.size - def.p.size) * 1.5 + ((off.p.jumpY || 0) - (def.p.jumpY || 0)) * 0.8, -0.5, 0.5) : 0;
-    if (!lineDrive) {
-      if (def && (!off || def.d <= off.d + 0.25)) {
-        const dA = def.p.A, ballhawk = def.p.tr.includes('ballhawk') ? 0.1 : 0;
-        const pInt = cl(0.115 + (off ? 0 : 0.16) + (0.95 - def.d) * 0.12 + (dA.hnd - 60) / 260 + ballhawk + (def.p.swatT > 0 ? -0.02 : 0), 0.02, 0.45), pPD = cl(0.45 + ((dA.mcv + dA.zcv) / 2 - 65) / 150 + (def.p.swatT > 0 ? 0.22 : 0) - (off ? battle * 0.25 : 0), 0.2, 0.8);
-        const r = this.r(); if (r < pInt) { result = 'int'; who = def.p; } else if (r < pInt + pPD || !off) { result = 'pbu'; who = def.p; }
-      }
-      if (result === 'inc' && off) {
-        let pc = off.p.hands + 0.07 - Math.max(0, off.d - 0.75) * 0.3;
-        if (def) pc -= cl(1 - def.d / 1.8, 0, 1) * cl(0.5 - battle * 0.3 - (off.p.tr.includes('hands') ? 0.1 : 0), 0.1, 0.7);
-        pc -= Math.max(0, Math.hypot(at.x - B.from.x, at.z - B.from.z) / YD - 20) * 0.014;     // a long ball comes in over the shoulder: harder to track and secure
-        if (this.env.wet) pc -= this.env.snow ? 0.05 : 0.04; pc -= this.env.cold * 0.02;
-        if (this.r() < cl(pc, 0.05, 0.97)) { result = 'catch'; who = off.p; } else result = off.d < 0.85 && !(def && def.d < 1.2) ? 'drop' : 'off';
-        // a contested ball that gets away can be tipped up and picked: the defender at the catch point has a shot at the carom
-        if (result !== 'catch' && def && def.d < 1.3 && this.r() < 0.25 * (1.3 - def.d) * (0.6 + def.p.A.hnd / 150)) { result = 'int'; who = def.p; }
-      }
+    const B = this.ball;
+    if (B.away) { this.air = false; this.ball = { state: 'dead', p: B.p, v: mul3(B.v, 0.3), rot: V3(0, 0, 0), spin: V3(4, 2, 4) }; this.endPlay('inc', 'Thrown away', null, this.losZ); }
+  }
+
+  // ---------------- the ball in the air: hands, tips and picks ----------------
+  // Nobody rolls for a catch. Every step the ball is checked against every man near it: his hands can reach a ball that passes within
+  // arm's length of his shoulders (higher when he jumps, further when he swings at it or lays out). The first man it reaches gets his
+  // hands on it, and what happens comes from how well he can play it: his hands, how centred it is, whether his eyes have been on it,
+  // how hard and from where it comes, a man fighting him for it, a hit as it gets there. A ball nobody holds keeps flying: a tip or a
+  // bobble pops it up for anyone to catch (a pick off a tip is an interception), and it is incomplete when it hits the ground.
+  act(p, k, o) { if (p) p.act = Object.assign({ k, t0: this.t }, o || {}); }
+  // where his hands can get to: a sphere around his shoulders (A: arm's length to the fingertips)
+  reachGeo(p) {
+    const S = p.size || 1, up = p.upright(), lay = p.layT > 0 || (p.diving && p.lungeT > 0), f = p.fwd(), ld = lay && p.layDir ? p.layDir : f;
+    if (lay) return { c: V3(p.p.x + ld.x * 0.45, 0.6 * S, p.p.z + ld.z * 0.45), A: 0.98 * S, f: ld };
+    if (!up) return { c: V3(p.p.x, 0.32, p.p.z), A: 0.3, f, body: true };
+    return { c: V3(p.p.x + f.x * 0.05, (1.4 - 0.25 * p.crouch) * S + (p.jumpY || 0), p.p.z + f.z * 0.05), A: 0.82 * S + (p.swatT > 0 ? 0.1 : 0), f };     // arm length + shoulder + lean: how far from his chest his hands get
+  }
+  // 0..1: can his eyes be on the ball (the head turns ~80 degrees off the shoulders; a ball up over his head he looks up and back for)
+  // (at the hands, inc = true: judged by where the ball comes in from, not where it is against his body)
+  seeBall(p, B, inc) {
+    let bx, bz, up; if (inc) { bx = -(B.v.x - p.vel.x); bz = -(B.v.z - p.vel.z); up = -B.v.y; } else { bx = B.p.x - p.p.x; bz = B.p.z - p.p.z; up = B.p.y - 1.7 * (p.size || 1); }
+    const bm = Math.hypot(bx, bz) || 1e-6, f = p.fwd(); let cs = (f.x * bx + f.z * bz) / bm;
+    if (up > bm * 0.6) cs = Math.max(cs, 0.1);
+    return cl((cs + 0.6) / 0.65, 0, 1);
+  }
+  airStep(dt) {
+    const B = this.ball, tt = this.t - (this.airT0 != null ? this.airT0 : this.throwT);
+    // eyes: the target from the release, the other receivers a beat later, defenders once they have read the throw (their react time)
+    for (const p of this.players) {
+      if (p.ol || !p.upright() || p === this.passer) continue; const dl = B.land ? Math.hypot(B.land.x - p.p.x, B.land.z - p.p.z) : 99;
+      if (dl > 16 && Math.hypot(B.p.x - p.p.x, B.p.z - p.p.z) > 10) continue;
+      const aware = p.unit === 'O' ? (p === B.target || tt > 0.22 || B.tip) : tt > (p.react || 0.25) && !p.bondBy && !(p.job === 'rush' && dl > 8);
+      if (!aware) continue; p.eyeT = (p.eyeT || 0) + dt * this.seeBall(p, B); p.eyes = { x: B.p.x, z: B.p.z };
     }
-    this.air = false;
-    if (result === 'catch' && Math.abs(who.p.x) > FIELD.halfW + 0.15) result = 'oobcatch';
-    if (result === 'catch') {
-      this.carrier = who; this.catcher = who; this.catchT = this.t; this.catchZ = who.p.z; who.role = 'carrier'; this.ball = { state: 'held', p: B.p, v: V3(0, 0, 0), rot: V3(0, 0, 0), spin: V3(0, 0, 0) };
-      who.ballSide = who.p.x > 0 ? 1 : -1; who.vel.x *= 0.55; who.vel.z *= 0.55; who.propK = 0.5; who.secureT = 0.25; this.contactZ = null;
-      this.add(this.passer, 'pc'); this.add(who, 'rec'); this.note(who, true, 'Catch');
-      for (const d of this.D) d.runRead = this.t + 0.06 + d.react * 0.3;
-      this.emit(`Caught by ${who.name}`, 'good'); this.fx.push({ kind: 'grab', j: 200 });
-      if (PHYS.onEvent) PHYS.onEvent('catch', this, { who });
-      if (who.p.z >= FIELD.goalZ) this.endPlay('td', 'Touchdown catch', who, who.p.z);
-      return;
+    if (B.p.y <= 0.12) return this.ballDown();
+    const T = [];
+    for (const p of this.players) {
+      if ((p === this.passer && B.t < 0.45) || p.noTouchT > this.t) continue;
+      const qx = B.p.x - p.p.x, qz = B.p.z - p.p.z; if (qx * qx + qz * qz > 6.5) continue;
+      const g = this.reachGeo(p); let A = p.ol && p.unit === 'O' ? Math.min(g.A, 0.32) : g.A;      // linemen are not eligible: they only get in its way
+      if (p.unit === 'D' && !g.body && !(p.swatT > 0) && !(p.layT > 0)) A = 0.3 + (A - 0.3) * cl(0.35 + 0.65 * cl((p.eyeT || 0) / 0.3, 0, 1) * this.seeBall(p, B), 0, 1);     // a man not looking for it only has his body in the way
+      const rx = B.p.x - g.c.x, ry = B.p.y - g.c.y, rz = B.p.z - g.c.z, vx = B.v.x - p.vel.x, vy = B.v.y, vz = B.v.z - p.vel.z, vv = vx * vx + vy * vy + vz * vz || 1e-9, vm = Math.sqrt(vv);
+      const tc = -(rx * vx + ry * vy + rz * vz) / vv, ex = rx + vx * tc, ey = ry + vy * tc, ez = rz + vz * tc, dmin = Math.hypot(ex, ey, ez); if (dmin >= A) continue;
+      const half = Math.sqrt(A * A - dmin * dmin) / vm, te = tc - half; if (te > 0 || tc + half < -dt * 1.5) continue;      // not there yet / gone past him
+      T.push({ p, g, A, dmin, te, ex, ey, ez, vm, body: g.body || A < 0.4 });
     }
-    this.ball = { state: 'dead', p: B.p, v: mul3(B.v, result === 'pbu' ? -0.25 : 0.4), rot: V3(0, 0, 0), spin: V3(8, 3, 6) };
-    if (result === 'int') {
-      this.add(this.passer, 'pint'); this.add(who, 'int'); this.add(who, 'pd'); this.note(who, true, 'Interception'); this.note(this.passer, false, 'Threw an interception');
-      this.carrier = who; who.role = 'carrier'; this.ball = { state: 'held', p: B.p, v: V3(0, 0, 0), rot: V3(0, 0, 0), spin: V3(0, 0, 0) }; this.turnover = 'int'; this.catchT = this.t; this.contactZ = null;
-      for (const o of this.O) { o.bond = null; o.role = o === this.qb ? 'qb' : o.role; } for (const d of this.D) { d.bondBy = null; d.wrapped = false; d.engaged = false; }
-      if (PHYS.onEvent) PHYS.onEvent('catch', this, { who, int: true });
-      this.turnoverCtl(who); this.emit(`INTERCEPTED by ${who.name}!`, 'bad'); this.fx.push({ kind: 'hit', j: 300, at: V3(at.x, 1.2, at.z) }); return;
+    if (!T.length) return;
+    T.sort((a, b) => a.te - b.te);
+    const h = T[0], o = T.find(x => x.p.unit !== h.p.unit && !x.body && x.te - h.te < 0.045);
+    if (o && !h.body) return this.fightForIt(h.p.unit === 'O' ? h : o, h.p.unit === 'O' ? o : h);
+    this.handsOn(h);
+  }
+  // how well he can play the ball that reaches him (> 0 after a small wobble = he has it). Hands rating = the size of the window and
+  // how sure; a ball at his fingertips, one he hasn't had his eyes on, a bullet, a ball at his shoe tops or coming over his shoulder,
+  // a defender's hands in there with his: all harder.
+  catchQ(h, contest) {
+    const p = h.p, B = this.ball, A = p.A, S = p.size || 1, off = p.unit === 'O', see = this.seeBall(p, B, true), ready = cl((p.eyeT || 0) / 0.3, 0, 1), eyes = ready * (0.35 + 0.65 * see);
+    const cen = cl(1 - h.dmin / h.A, 0, 1), tips = cl((h.dmin - 0.42 * S) / Math.max(0.1, h.A - 0.42 * S), 0, 1), low = Math.max(0, 0.75 * S - B.p.y), osh = see < 0.55 && !(p.layT > 0), wet = this.env.wet ? (this.env.snow ? 0.05 : 0.04) : 0;
+    const skill = off ? p.hands : cl(0.35 + (A.hnd || 50) * 0.0058 + (p.tr.includes('ballhawk') ? 0.05 : 0), 0.3, 0.92);
+    let D = tips * 0.3 + (1 - eyes) * 0.3 + Math.max(0, h.vm - 22) * 0.01 + low * 0.35 + (osh ? 0.05 : 0) + wet + this.env.cold * 0.02 + (p.layT > 0 || (p.diving && p.lungeT > 0) ? 0.08 : 0) + (B.tip && B.tip.by !== p ? 0.22 : 0) + (contest || 0);     // (a tipped ball tumbles, off its line: hard to pull in)
+    if (p.tr.includes('hands') && off) D -= 0.03;
+    const out = { q: skill - D - 0.53, eyes, osh, low: low > 0.2, cen };
+    if (PHYS.dbg) PHYS.dbg.push({ who: p === B.target0 ? 'tgt' : off ? 'O' : 'D', q: out.q, cen, eyes, vm: h.vm, osh, low: low > 0.2, contest: contest || 0 });
+    return out;
+  }
+  // the first man to get his hands on it
+  handsOn(h) {
+    const p = h.p, B = this.ball, off = p.unit === 'O';
+    if (h.body) return this.deflect(h, 'off', p.ol ? `Off ${p.name}` : p.unit === 'D' && this.passer && Math.hypot(p.p.x - this.passer.p.x, p.p.z - this.passer.p.z) < 4 ? 'Batted at the line' : 'Knocked away');
+    if (off) {
+      if (p === this.qb) return this.deflect(h, 'off', 'Off target');
+      const Q = this.catchQ(h), x = Q.q + this.gauss() * 0.07;
+      if (x > 0) return this.completeCatch(p, Q, h);
+      const catchable = Q.q > -0.1 && B.target0 === p;
+      if (catchable) this.note(p, false, 'Dropped a catchable ball');
+      if (x > -0.14) { this.act(p, 'catch', { bob: true }); return this.deflect(h, 'bob', `${p.name} can't hang on`); }
+      return this.deflect(h, 'off', Q.cen < 0.3 ? `Off ${p.name}'s fingertips` : `${p.name} drops it`);
     }
-    if (result === 'pbu') { this.add(who, 'pd'); this.note(who, true, 'Pass breakup'); }
-    if (result === 'drop' && off) this.note(off.p, false, 'Dropped a catchable ball');
-    const why = result === 'pbu' ? `${who.name} breaks it up` : result === 'drop' ? `${off.p.name} drops it` : result === 'off' ? `Off ${off.p.name}'s fingertips` : result === 'oobcatch' ? 'Caught out of bounds' : lineDrive ? 'Sails over everyone' : B.target && B.target.p ? ((at.z - B.target.p.z) * 1 + Math.abs(at.x - B.target.p.x) * 0.3 > 0.8 ? 'Overthrown' : 'Off target') : 'Nobody there';
-    this.fx.push({ kind: result === 'pbu' ? 'hit' : 'grab', j: 260, at: V3(at.x, 1.2, at.z) });
+    // a defender: he goes for the pick if he is facing it with his eyes on it and the receiver isn't closer to it; otherwise he plays
+    // through it and knocks it down. Your man swinging at it (Swat) knocks it down.
+    const Q = this.catchQ(h), see = this.seeBall(p, B, true), r = B.target && B.target.upright() ? B.target : null;
+    const rCloser = r && Math.hypot(r.p.x - B.p.x, r.p.z - B.p.z) < Math.hypot(p.p.x - B.p.x, p.p.z - B.p.z) - 0.15;
+    const goPick = !(p.swatT > 0 && p.swatU) && see > 0.6 && Q.eyes > 0.45 && !rCloser && h.dmin < h.A * 0.85;
+    this.add(p, 'pd'); if (PHYS.dbg && PHYS.dbg.length) Object.assign(PHYS.dbg[PHYS.dbg.length - 1], { see, rc: !!rCloser, gp: goPick, cr: h.dmin / h.A });
+    if (goPick) { const x = Q.q + this.gauss() * 0.07;
+      if (x > 0) return this.makeInt(p, h);
+      if (x > -0.16) { this.act(p, 'catch', { bob: true }); return this.deflect(h, 'bob', `${p.name} gets a hand on it`); } }
+    this.act(p, 'swat'); this.note(p, true, 'Pass breakup');
+    // where his hand meets it: a ball coming in over his fingertips is tipped up, one he gets on top of is knocked down
+    return this.deflect(h, h.ey > 0.45 * h.A && !(p.swatT > 0) ? 'up' : 'down', `${p.name} breaks it up`);
+  }
+  // two men get their hands on it together: strength in the air (hands, leap, body), position (who it reaches first, who is higher),
+  // each man's own grip on it; a tie knocks it loose
+  fightForIt(ho, hd) {
+    const o = ho.p, d = hd.p, B = this.ball, Qo = this.catchQ(ho, 0.08), Qd = this.catchQ(hd, 0.1), see = this.seeBall(d, B, true);
+    const s = (o.jball - d.dball) / 45 + ((o.size || 1) - (d.size || 1)) * 1.5 + ((o.jumpY || 0) - (d.jumpY || 0)) * 0.8 + (hd.te - ho.te) * 6 + (Qo.q - Qd.q) * 0.8 + ((o.A.str || 60) - (d.A.str || 60)) / 120 + this.gauss() * 0.28;
+    this.add(d, 'pd');
+    if (s > 0.25 && Qo.q + 0.1 + this.gauss() * 0.07 > 0) { this.act(o, 'catch', { hi: B.p.y > 1.9 * (o.size || 1) }); return this.completeCatch(o, Qo, ho, true); }
+    if (s < -0.45 && see > 0.6 && Qd.q + this.gauss() * 0.07 > 0) return this.makeInt(d, hd);
+    this.note(d, true, 'Pass breakup'); this.act(d, 'swat'); this.act(o, 'catch', { bob: true, hi: B.p.y > 1.9 * (o.size || 1) });
+    return this.deflect(s >= 0 ? ho : hd, 'bob', `${d.name} fights it away from ${o.name}`, [o, d]);
+  }
+  // the ball comes off him: off the hands (keeps going, slower), popped up (a bobble, a tip from underneath), or knocked down
+  deflect(h, mode, text, who) {
+    const B = this.ball, p = h.p, dm = Math.hypot(h.ex, h.ey, h.ez) || 1e-6, n = dm > 0.05 ? V3(h.ex / dm, h.ey / dm, h.ez / dm) : norm3(V3(-B.v.x, 0, -B.v.z));
+    let vx = B.v.x - p.vel.x, vy = B.v.y, vz = B.v.z - p.vel.z; const vn = vx * n.x + vy * n.y + vz * n.z;
+    if (vn < 0) { vx -= n.x * vn * 1.3; vy -= n.y * vn * 1.3; vz -= n.z * vn * 1.3; }      // the hand / body takes the part of it coming straight in (restitution 0.3)
+    const k = mode === 'off' ? 0.55 : mode === 'bob' ? 0.12 : 0.3; vx = vx * k + p.vel.x; vz = vz * k + p.vel.z; vy *= k;
+    if (mode === 'bob') vy = Math.max(vy, 0) + 2.4 + Math.min(1.2, h.vm * 0.03);
+    else if (mode === 'up') vy = Math.max(vy, 0) + 2.2 + Math.min(1.8, h.vm * 0.06);
+    else if (mode === 'down') vy = Math.min(vy, -2.5);
+    B.v = V3(vx, vy, vz); B.target = null; B.high = false; B.tip = { by: p, t: this.t, text, mode }; B.touched = (B.touched || 0) + 1;
+    for (const q of (who || [p])) q.noTouchT = this.t + (mode === 'bob' ? 0.16 : 0.3);
+    this.landOf(B);
+    if (mode !== 'off' || p.unit === 'D') this.emit(mode === 'bob' || mode === 'up' ? `Tipped! ${text}` : text, p.unit === 'D' ? 'info' : 'bad');
+    this.fx.push({ kind: p.unit === 'D' ? 'hit' : 'grab', j: 140, at: V3(B.p.x, B.p.y, B.p.z) });
+  }
+  // where a ball in the air comes down (to about chest height, or the ground): what everyone runs to after a tip
+  landOf(B) {
+    const y0 = B.p.y, vy = B.v.y, hc = y0 > 1.2 || vy > 0 ? 1.2 : 0.12, disc = vy * vy + 2 * G * Math.max(0, y0 - hc);
+    let t = (vy + Math.sqrt(Math.max(0, disc))) / G; if (!(t > 0.02)) t = 0.02;
+    B.land = v2(B.p.x + B.v.x * t, B.p.z + B.v.z * t); B.T = B.t + t;
+  }
+  // it hits the turf: incomplete
+  ballDown() {
+    const B = this.ball, at = v2(B.p.x, B.p.z), tgt = B.target0;
+    this.air = false; this.ball = { state: 'dead', p: V3(B.p.x, 0.12, B.p.z), v: V3(B.v.x * 0.3, Math.abs(B.v.y) * 0.25, B.v.z * 0.3), rot: V3(0, 0, 0), spin: V3(8, 3, 6) };
+    const why = B.tip ? B.tip.text : tgt && tgt.p ? ((at.z - tgt.p.z) + Math.abs(at.x - tgt.p.x) * 0.3 > 0.8 ? 'Overthrown' : (tgt.p.z - at.z) > 1.2 ? 'Underthrown' : 'Off target') : 'Nobody there';
+    this.fx.push({ kind: 'grab', j: 120, at: V3(at.x, 0.2, at.z) });
     this.endPlay('inc', why, null, this.losZ);
+  }
+  completeCatch(who, Q, h, fought) {
+    const B = this.ball; this.air = false;
+    const S = who.size || 1, a = who.act && who.act.k === 'catch' && this.t - who.act.t0 < 0.05 ? who.act : {};
+    this.act(who, 'catch', Object.assign({}, a, { hi: a.hi || B.p.y > 1.9 * S || (who.jumpY || 0) > 0.12, dive: who.layT > 0 || !!(who.diving && who.lungeT > 0), osh: !!(Q && Q.osh), bob: !!(B.tip && B.tip.by === who), toe: Math.abs(who.p.x) > FIELD.halfW - 0.7 && who.vel.x * who.p.x > 0 }));
+    if (Math.abs(who.p.x) > FIELD.halfW + 0.15) { this.ball = { state: 'dead', p: B.p, v: mul3(B.v, 0.2), rot: V3(0, 0, 0), spin: V3(0, 0, 0) }; this.endPlay('inc', 'Caught out of bounds', null, this.losZ); return; }
+    this.carrier = who; this.catcher = who; this.catchT = this.t; this.catchZ = who.p.z; who.role = 'carrier'; this.ball = { state: 'held', p: B.p, v: V3(0, 0, 0), rot: V3(0, 0, 0), spin: V3(0, 0, 0) };
+    who.ballSide = who.p.x > 0 ? 1 : -1; who.vel.x *= 0.55; who.vel.z *= 0.55; who.propK = 0.5; who.secureT = 0.25; this.contactZ = null;
+    // he has it, but the catch is not made until it is secured: a hit in the next beat can still jar it loose (jarCheck)
+    this.secure = { p: who, until: this.t + 0.3 + (who.act.osh || who.act.dive || fought ? 0.1 : 0), q: Q ? Q.q : 0, fought: !!fought };
+    this.add(this.passer, 'pc'); this.add(who, 'rec'); this.note(who, true, 'Catch');
+    for (const d of this.D) d.runRead = this.t + 0.06 + d.react * 0.3;
+    this.emit(`Caught by ${who.name}`, 'good'); this.fx.push({ kind: 'grab', j: 200 });
+    if (PHYS.onEvent) PHYS.onEvent('catch', this, { who });
+    if (who.p.z >= FIELD.goalZ) this.endPlay('td', 'Touchdown catch', who, who.p.z);
+  }
+  makeInt(who, h) {
+    const B = this.ball, at = v2(B.p.x, B.p.z); this.air = false; this.act(who, 'catch', { hi: B.p.y > 1.9 * (who.size || 1), dive: who.layT > 0 || !!(who.diving && who.lungeT > 0), bob: !!(B.tip && B.tip.by === who) });
+    if (B.tip) this.intTip = true;
+    this.add(this.passer, 'pint'); this.add(who, 'int'); this.note(who, true, 'Interception'); this.note(this.passer, false, 'Threw an interception');
+    this.carrier = who; who.role = 'carrier'; this.ball = { state: 'held', p: B.p, v: V3(0, 0, 0), rot: V3(0, 0, 0), spin: V3(0, 0, 0) }; this.turnover = 'int'; this.catchT = this.t; this.catchZ = who.p.z; this.contactZ = null;
+    for (const o of this.O) { o.bond = null; o.role = o === this.qb ? 'qb' : o.role; } for (const d of this.D) { d.bondBy = null; d.wrapped = false; d.engaged = false; }
+    if (PHYS.onEvent) PHYS.onEvent('catch', this, { who, int: true });
+    this.turnoverCtl(who); this.emit(`INTERCEPTED by ${who.name}!${this.intTip ? ' Off a tip' : ''}`, 'bad'); this.fx.push({ kind: 'hit', j: 300, at: V3(at.x, 1.2, at.z) });
+  }
+  // a hit as the ball gets there: until he has secured it (~0.3 s after it reaches his hands) a big enough shot knocks it loose, and a
+  // ball knocked loose is a live ball in the air (incomplete when it hits the ground; a defender who catches it has a pick)
+  jarCheck(c, J, n, by, h) {
+    const S = this.secure; if (!S || S.p !== c || this.t > S.until || this.carrier !== c || this.ball.state !== 'held' || this.turnover || this.phase !== 'live') return false;
+    const f = c.fwd(), front = -(n.x * f.x + n.z * f.z), hk = h == null ? 1 : h > 0.75 ? 1 : 0.55 + h * 0.5;
+    const load = J * hk * (0.75 + 0.35 * Math.max(0, front)) * (by && by.tr.includes('hitter') ? 1.15 : 1);
+    const hold = (230 + 3.6 * (c.A.cth || 60) + 1.4 * (c.A.str || 60)) * (1 + cl(S.q, -0.2, 0.3)) * (S.fought ? 0.85 : 1) * (this.env.wet ? 0.9 : 1);
+    if (load <= hold) return false;
+    const hand = this.handPos(c, 0);
+    this.add(this.passer, 'pc', -1); this.add(c, 'rec', -1); const pf = this.perf[c.pid]; if (pf && pf.good > 0) { pf.good--; const i = pf.notes.lastIndexOf('Catch'); if (i >= 0) pf.notes.splice(i, 1); }
+    this.carrier = null; this.catcher = null; this.catchT = null; this.catchZ = null; c.role = 'route'; this.secure = null; this.air = true;
+    for (const d of this.D) { d.wrapped = false; d.engaged = false; }
+    this.ball = { state: 'air', p: V3(hand.x, Math.max(1, hand.y), hand.z), v: V3(c.vel.x + n.x * 2.2, 2.6 + Math.min(1.5, J / 400), c.vel.z + n.z * 2.2), rot: V3(0, 0, 0), spin: V3(9, 4, 7), t: 0, T: 0.5, target: null, target0: c, from: v2(c.p.x, c.p.z), fromZ: c.p.z };
+    this.ball.tip = { by: c, t: this.t, text: by ? `${by.name} knocks it loose` : 'Jarred loose', mode: 'jar' }; c.noTouchT = this.t + 0.35; this.landOf(this.ball); this.airT0 = this.t - 1;
+    if (by) { this.add(by, 'pd'); this.note(by, true, 'Broke up the catch'); }
+    this.emit(by ? `${by.name} jars it loose from ${c.name}!` : `It comes loose from ${c.name}`, 'info'); this.fx.push({ kind: 'hit', j: J, at: V3(hand.x, hand.y, hand.z) });
+    return true;
   }
   fumble(n, J) {
     const c = this.carrier, hand = this.handPos(c, c.ballSideV > 0 ? 0 : 1);
@@ -1545,24 +1765,95 @@ class Play {
         if (!b.ol) adv *= b.posName === 'TE' ? 0.9 : 0.8;
         if (d.helper) adv *= 1.6;
         // an even matchup holds past 2.5 s about nine times in ten (NFL pass-block win rate); a great rusher on a weak tackle wins a third of the time
-        d.shedNeed = (1.8 + 3.5 * Math.pow(adv, 3)) * (0.55 + this.r() * 0.9);
+        d.shedNeed = 1.8 + 3.5 * Math.pow(adv, 3);      // (no roll: the hand fight below sets when he gets off; see handFight)
       } else {
         adv = (Ab.rbk * 0.7 + Ab.str * 0.3 + (b.tr.includes('mauler') ? 6 : 0)) / (Ad.bsh * 0.7 + Ad.str * 0.3) * massK;
         if (!d.dl) adv *= 1.1; if (!b.ol) adv *= (b.posName === 'TE' || b.posName === 'FB') ? 0.95 : 0.85;
         // an even run block holds past ~2.5 s about two times in three; a dominant tackle wins early more often
-        d.shedNeed = ((this.ret ? 1.45 : 1.75) + 2.8 * Math.pow(adv, 3)) * (0.55 + this.r() * 0.9) * (this.ret ? (this.ret.kind === 'punt' ? 1.0 : 1.2) : 1);     // return blocks are open-field shields: harder to shed in time
+        d.shedNeed = ((this.ret ? 1.45 : 1.75) + 2.8 * Math.pow(adv, 3)) * (this.ret ? (this.ret.kind === 'punt' ? 1.0 : 1.2) : 1);     // return blocks are open-field shields: harder to shed in time
         if (!b.ol && this.catchT) d.shedNeed *= 0.5;      // a skill player blocking in space is a stalk, not a drive block: it holds a second or so
       }
-      if (d === this.userD) d.shedNeed *= 0.75;      // user can fight off a block faster by working the stick
+      if (d === this.userD) d.shedNeed *= 0.85;      // user can fight off a block faster by working the stick (and his own Swim / Rip / Bull: userShed)
+      this.handFight0(b, d, pp);
     }
+    this.handFight(b, d, dt);
     const cc = this.carrier, cd = cc ? Math.hypot(cc.p.x - d.p.x, cc.p.z - d.p.z) : 9;
     // he can only rip off the block for a runner going by on his free side (not through his blocker)
-    let reach = cd < 1.1 && d.bondT > d.shedNeed * 0.7; if (reach) { const ex = cc.p.x - d.p.x, ez = cc.p.z - d.p.z, el = cd || 1, bx = b.p.x - d.p.x, bz = b.p.z - d.p.z, al = (bx * ex + bz * ez) / el, lat = Math.abs(bx * ez - bz * ex) / el; if (al > 0.1 && al < el + 0.2 && lat < 0.55) reach = false; }
-    if (d.bondT > d.shedNeed || reach) this.shed(b, d, reach ? 'reaches off the block' : 'sheds the block');
+    let reach = cd < 1.1 && d.shedP > 0.7; if (reach) { const ex = cc.p.x - d.p.x, ez = cc.p.z - d.p.z, el = cd || 1, bx = b.p.x - d.p.x, bz = b.p.z - d.p.z, al = (bx * ex + bz * ez) / el, lat = Math.abs(bx * ez - bz * ex) / el; if (al > 0.1 && al < el + 0.2 && lat < 0.55) reach = false; }
+    if (d.shedP >= 1 || reach) this.shed(b, d, reach ? 'reaches off the block' : 'sheds the block');
+  }
+  // The hand fight. The first punch decides who has inside hands: a rusher coming hard and low into a blocker still setting wins it, a
+  // blocker sitting in his set with his hands ready wins it (ins: + the rusher's hands are inside, - the blocker's). From there he works
+  // off the block at a rate set by leverage: inside hands, the lower pad level, and how far he has got to the blocker's shoulder (the edge).
+  // The blocker re-sets his punch every ~0.7 s; just after it his hands are out and a swim or a rip under them works. Moves are forces
+  // in this fight (shedScore), timed by the AI rusher's feel for the rhythm or by your thumb.
+  handFight0(b, d, pp) {
+    const Ab = b.A, Ad = d.A, ux = b.p.x - d.p.x, uz = b.p.z - d.p.z, um = Math.hypot(ux, uz) || 1, cv = (d.vel.x * ux + d.vel.z * uz) / um + (b.vel.x * ux + b.vel.z * uz) / um;     // who fires out harder: his speed into the blocker minus the blocker's into him
+    const hb = pp ? Ab.pbk : Ab.rbk, hd = pp ? Ad.prs : Ad.bsh, sk = cl(((Ad.awr || 60) + hd) / 200, 0, 1);
+    d.hf = { pp, ins: cl((hd - hb) / 40 + cv / 6 + ((d.crouch || 0) - (b.crouch || 0)) * 0.6, -1, 1), B: d.bondT || 0, punch: 0.12, next: 0.35 + (1 - sk) * 0.5, sk, win: false, lev: 0, ang: 0 };
+    d.shedP = 0; if (PHYS.dbgS) PHYS.dbgS.push({ pp, need: d.shedNeed, r: null });
+  }
+  handFight(b, d, dt) {
+    const hf = d.hf; if (!hf) return;
+    if (PHYS.dbgOldShed) { d.shedP = d.bondT / (d.shedNeed * (hf.oldU || (hf.oldU = 0.55 + this.r() * 0.9))); return; }     // QA: the old rolled shed time, for A/B runs
+    const bt = d.bondT, dB = Math.max(0, bt - hf.B); hf.B = bt;
+    const hb = hf.pp ? b.A.pbk : b.A.rbk, hd = hf.pp ? d.A.prs : d.A.bsh;
+    hf.lev = cl(((d.crouch || 0) - (b.crouch || 0)) * 2.2, -1, 1);       // pad level: the low man wins
+    // the edge: how far off the line from the blocker to the ball he has worked (around his shoulder, not back behind him)
+    const c = hf.pp ? this.qb : (this.carrier || this.qb), gx = c.p.x - b.p.x, gz = c.p.z - b.p.z, gm = Math.hypot(gx, gz) || 1, rx = d.p.x - b.p.x, rz = d.p.z - b.p.z;
+    hf.ang = cl((Math.abs(rx * gz - rz * gx) / gm - 0.3) / 0.5, 0, 1) * ((rx * gx + rz * gz) / gm > -0.2 ? 1 : 0.4) * (hf.pp ? 1 : gm < 5 ? 0.6 : 0.25);     // (a run block: the edge only counts with the runner coming at him)
+    const Tp = 0.95 - hb * 0.004, ph = bt - hf.punch;
+    if (ph > Tp) { hf.punch = bt; hf.ins = cl(hf.ins - 0.18 * hb / Math.max(40, hd), -1, 1); }      // he re-fits his hands inside
+    hf.win = ph > 0.08 && ph < 0.36;
+    d.shedP += dB / d.shedNeed * (hf.pp ? cl(0.7 + 0.3 * hf.ins + 0.25 * hf.lev + 0.45 * hf.ang, 0.3, 1.8) : cl(0.62 + 0.25 * hf.ins + 0.2 * hf.lev + 0.3 * hf.ang, 0.3, 1.5));
+    // the AI's move: a savvy rusher waits for the hands to come out, a raw one just goes
+    if ((d !== this.userD || !(this.t - (d.userShedT || -9) < 1.5)) && bt > hf.next && (hf.win || bt > hf.next + 0.35 * hf.sk)) {     // (your man fights on his own when you leave the buttons alone)
+      const rm = d.rushMove, mv = !hf.pp ? (hf.lev > 0.2 || hf.ins > 0.3 ? 'bull' : hf.ang > 0.3 ? 'rip' : 'swim') : rm === 'bull' ? 'bull' : rm === 'speed' ? 'rip' : 'swim';
+      this.shedMove(b, d, mv, false); hf.next = bt + 0.7 + (1 - hf.sk) * 0.5;
+    }
+  }
+  shedScore(b, d, mv) {
+    const hf = d.hf, Ab = b.A, Ad = d.A, hb = hf.pp ? Ab.pbk : Ab.rbk, hd = hf.pp ? Ad.prs : Ad.bsh, massK = Math.pow(d.mass / b.mass, 0.25);
+    if (mv === 'bull') return (Ad.pow * 0.5 + Ad.str * 0.5) / (hb * 0.5 + Ab.str * 0.5) * massK - 1 + 0.35 * hf.ins + 0.4 * hf.lev;
+    if (mv === 'rip') return (hd * 0.5 + Ad.str * 0.5) / (hb * 0.6 + Ab.str * 0.4) - 1 + 0.45 * hf.ang + 0.25 * hf.lev + (hf.win ? 0.25 : -0.2);
+    return (hd * 0.5 + Ad.agi * 0.5) / (hb * 0.6 + Ab.agi * 0.4) - 1 + 0.25 * hf.ang + 0.15 * hf.ins + (hf.win ? 0.35 : -0.3);      // swim
+  }
+  shedMove(b, d, mv, user) {
+    const hf = d.hf, s = this.shedScore(b, d, mv);
+    this.act(d, 'shed', { move: mv, ok: s > 0 });
+    if (s > 0) { d.shedP += user ? 0.15 + Math.min(0.3, s * 0.6) : hf.pp ? 0.07 + Math.min(0.3, s * 0.4) : 0.04 + Math.min(0.15, s * 0.3); hf.ins = cl(hf.ins + 0.4, -1, 1); if (mv === 'bull') { b.vel.x -= (d.p.x - b.p.x) * 1.2; b.vel.z -= (d.p.z - b.p.z) * 1.2; } }
+    else { d.shedP = Math.max(0, d.shedP - 0.04); hf.ins = cl(hf.ins - 0.22, -1, 1); }
+    return s > 0;
+  }
+  // the hand-fight cue for your man (the match HUD lights the move that would work now)
+  shedCue(p) {
+    const b = p && p.bondBy; if (!b || !p.hf) return null;
+    let best = 'swim', bs = -9; for (const mv of ['swim', 'rip', 'bull']) { const s = this.shedScore(b, p, mv); if (s > bs) { bs = s; best = mv; } }
+    return { win: p.hf.win, best, ok: bs > 0, prog: cl(p.shedP || 0, 0, 1) };
+  }
+  // your Swim / Rip / Bull: right on the blocker's punch it works; mistimed, he resets his hands and you're stuck a beat
+  userShed(p) {
+    const inp = this.input, mv = inp.shed; inp.shed = false;
+    const b = p.bondBy; p.userShedT = this.t; if (!b || !p.hf || p.shedCdU > 0 || !p.upright()) return;
+    const ok = this.shedMove(b, p, mv === 'rip' || mv === 'bull' ? mv : 'swim', true);
+    p.shedCdU = ok ? 0.25 : 0.6;
+    if (p.shedP >= 1) this.shed(b, p, 'sheds the block');
+  }
+  // your tackle: Tackle (wrap up: sure), Hit (the big shot: more fumbles, more misses), Dive (leave your feet: the longest reach)
+  userTackle(p) {
+    const inp = this.input, want = inp.tackle; if (!want) return;
+    if (inp.tackleAt == null) inp.tackleAt = this.t;
+    const cc = this.carrier;
+    if (cc && cc.unit !== p.unit && p !== cc && p.upright() && p.cooldown <= 0 && !p.engaged && !p.bondBy && !(p.lungeT > 0) && this.facing(p, cc) > -0.6) {
+      const dd = Math.hypot(cc.p.x - p.p.x, cc.p.z - p.p.z), dive = want === 'dive' || (want !== 'hit' && dd > 2.1), style = dive ? null : want === 'hit' ? 'shoulder' : 'wrap';     // Tackle from too far: he leaves his feet
+      if (dd < (want === 'hit' ? 2.4 : 3.4)) { inp.tackle = false; inp.tackleAt = null; this.startLunge(p, cc, dive, style); return; }
+    }
+    if (this.t - inp.tackleAt > 0.3) { inp.tackle = false; inp.tackleAt = null; }      // a press held 0.3 s for him to come into range
   }
   shed(b, d, why) {
     const pp = this.pass && !this.thrown && this.carrier === this.qb && why;
     if (why && this.phase === 'live') this.holdTry(b, d, !!pp);     // beaten while still engaged: does he let go, or hold?
+    if (PHYS.dbgS && why && d.shedNeed) PHYS.dbgS.push({ pp: !!pp, need: d.shedNeed, r: d.bondT / d.shedNeed, shed: 1 });
     b.bond = null; d.bondBy = null; d.bondT = 0; d.shedNeed = undefined; d.shedCd = 0.9; b.assign = null; d.lastShedBy = b;
     if (d.helper) { d.helper.help = null; d.helper = null; }
     if (pp) { const q = this.qb, ux = q.p.x - d.p.x, uz = q.p.z - d.p.z, um = Math.hypot(ux, uz) || 1, side = Math.sign((d.p.x - b.p.x) * uz - (d.p.z - b.p.z) * ux) || (this.r() < 0.5 ? 1 : -1);
@@ -1592,7 +1883,7 @@ class Play {
     const blockHit = a.bond === b || b.bond === a || a.role === 'block' || b.role === 'block', kh = blockHit ? 0.35 : 1;
     if (j > 45 && !mates) {
       hitBody(a, nh.x * j / a.mass * kh, nh.z * j / a.mass * kh, ov.at.y, j * kh); hitBody(b, -nh.x * j / b.mass * kh, -nh.z * j / b.mass * kh, ov.at.y, j * kh);
-      const c = this.carrier; if (c && ((a === c) || (b === c))) { c.lastHitBy = a === c ? b : a; c.lastHitT = this.t; }
+      const c = this.carrier; if (c && ((a === c) || (b === c))) { c.lastHitBy = a === c ? b : a; c.lastHitT = this.t; if (this.secure && c.lastHitBy.unit !== c.unit) this.jarCheck(c, j * kh, a === c ? nh : v2(-nh.x, -nh.z), c.lastHitBy, ov.at.y); }
       if (this.flagEv && !this.ret && this.thrown && this.phase === 'live') this.hitEv(a, b, j);
       if (this.phase === 'live' && j > 200) { if (c && (a === c || b === c) && this.contactZ === null) { this.contactZ = c.p.z; this.contactT = this.t; } this.bigHit = Math.max(this.bigHit, j); this.fx.push({ kind: 'hit', at: ov.at, j }); }
       if (PHYS.onEvent && this.phase === 'live') PHYS.onEvent('hit', this, { j, at: ov.at, block: blockHit });
@@ -1617,7 +1908,10 @@ class Play {
         if (b === a || (b.bal !== 'down' && b.bal !== 'fall')) continue;
         const t = len2(b.th) || 1, ex = b.p.x + b.th.x / t * 1.5, ez = b.p.z + b.th.z / t * 1.5, vx = ex - b.p.x, vz = ez - b.p.z, u = cl(((a.p.x - b.p.x) * vx + (a.p.z - b.p.z) * vz) / (vx * vx + vz * vz), 0, 1);
         if (Math.hypot(a.p.x - (b.p.x + vx * u), a.p.z - (b.p.z + vz * u)) < 0.36) {
-          if (this.r() < 0.72 + a.A.agi / 500) { a.tripCd = 0.8; a.om.x += a.vel.x / sp * 0.5; a.om.z += a.vel.z / sp * 0.5; break; }
+          // does he get his feet over the body? He has to have seen it (it went down in front of him a beat ago, longer the less aware he
+          // is) and have the feet for it at that speed; a man who goes down right under him, or a fast man with no agility, gets tangled
+          const seenT = (b.bal === 'down' ? 0.25 + (b.downT || 0) : b.fallT || 0) - (0.3 - (a.A.awr || 60) / 500), feet = 0.6 + (a.A.agi || 60) / 100 - Math.max(0, sp - 5) * 0.07;
+          if (seenT > 0 && feet > 0.85) { a.tripCd = 0.8; a.om.x += a.vel.x / sp * 0.5; a.om.z += a.vel.z / sp * 0.5; this.act(a, 'jump', { hurdle: true }); break; }
           a.om.x += a.vel.x / sp * sp * 0.3; a.om.z += a.vel.z / sp * sp * 0.3; a.reflexT = 0.1; a.stun = 0.5; a.tripCd = 1.2; a.vel.x *= 0.7; a.vel.z *= 0.7; break;
         }
       }
@@ -1641,6 +1935,7 @@ class Play {
       * (c.spinT > 0 ? 0.72 : 1) * (c.stiffT > 0 && c.stiffTarget === d ? 0.8 : 1) * (tk ? 0.85 - pwr * 0.15 : 1) * (c.jukeT > 0 ? 0.8 : 1) * (d.diving ? 0.85 : 1) * sideOn;
     if (vn >= 0) wq *= 0.9;                                     // chasing from behind
     if (d.bondBy) wq *= 0.6;                                    // reaching out of a block: arm tackle
+    wq *= { wrap: 1.1, shoulder: 0.8, arm: 0.8, ankle: 0.92 }[d.tkStyle] || 1;      // the tackle he chose: a wrap holds, a big hit bounces off more
     wq *= 1 + (this.userSide === 'O' && d !== this.userD ? this.diff.tk : this.userSide === 'D' && d === this.userD ? -this.diff.tk * 0.5 : 0);
     wq = cl(wq, 0.05, 1);
     d.engaged = true; d.wq = wq; d.gripT = 0; d.lungeT = 0; d.restLen = Math.max(0.6, dist); d.restMin = Math.max(0.58, dist - 0.1);
@@ -1656,13 +1951,25 @@ class Play {
     if (wq > 0.2) d.wrapped = true;
     else { d.disengageT = 0.5; d.cooldown = 0.6; this.bounces = (this.bounces || 0) + 1; this.note(d, false, 'Bounced off the runner'); this.add(c, '_broken'); }
     if (tk && J > 300 && pwr > 0.15) { d.stun = Math.max(d.stun, 0.6); this.emit(`${c.name} trucks ${d.name}!`, 'good'); }
-    // ball security: a big shot on the ball side can beat the carry grip
-    if (this.ball.state === 'held') {
-      const r = c.right(), fromSide = -(n.x * r.x + n.z * r.z) * Math.sign(c.ballSideV), shock = J * cl(0.35 + fromSide, 0, 1.2) * (this.env.wet ? 1.2 : 1) * (shoulder ? 1 : 0.5);
-      const pocketQB = c === this.qb && this.pass && !this.thrown && !this.scramble;
-      const carF = cl(1.3 - c.A.car / 100, 0.25, 1), pF = ((pocketQB ? 0.02 : 0.0055) + 0.02 * cl((shock - 60) / 300, 0, 1.5)) * carF * (this.env.wet ? 1.3 : 1) * (1 + this.env.cold * 0.15);
-      if (this.r() < pF) this.fumble(n, J);
-    }
+    if (this.ball.state === 'held' && !this.jarCheck(c, J * (shoulder ? 1 : 0.5), n, d, h)) this.stripCheck(c, d, n, J, shoulder);
+  }
+  // Ball security: the hit has to get to the ball. Where it lands against the ball arm (the ball side at the ball's height, a helmet across
+  // it, from behind where he can't cover up, a second man arriving while he fights the first), how hard, against how he carries it (carry
+  // and strength, both hands on it in traffic, a catch not yet tucked, a passer with it cocked or hit from his blind side). No roll: a
+  // hard enough shot on the ball comes out (a small wobble for how he happened to be holding it).
+  stripCheck(c, d, n, J, shoulder) {
+    const r = c.right(), f = c.fwd(), bs = Math.sign(c.ballSideV || 1), sx = -(n.x * r.x + n.z * r.z), fr = -(n.x * f.x + n.z * f.z);     // where the hit comes from: +sx his right, +fr in front of him
+    const S = c.size || 1, h = d.contactH, atBall = cl(1 - Math.abs(h - S) / (0.5 * S), 0, 1), side = cl(0.3 + 0.7 * sx * bs, 0, 1), blind = cl(-fr, 0, 1), helmet = h > 0.85 && sx * bs > 0.2 && fr > -0.3 && !d.diving ? 1 : 0;
+    const pocketQB = c === this.qb && this.pass && !this.thrown && !this.scramble, second = this.foes(c).some(x => x !== d && x.wrapped), st = d.tkStyle;
+    let load = J * (shoulder ? 1 : 0.5) * (0.2 + 0.8 * atBall) * (0.35 + 0.65 * side + 0.5 * blind) * (1 + 0.4 * helmet) * (st === 'shoulder' ? 1.35 : st === 'wrap' ? 0.7 : st === 'arm' ? 0.8 : 1);
+    if (second) load += (120 + 2.5 * d.A.tak + 1.5 * d.A.str) * (0.4 + 0.6 * atBall) * (st === 'arm' || st === 'wrap' ? 1.2 : 0.8);       // the second man in goes for the ball
+    const covered = !pocketQB && !(c.stiffT > 0) && blind < 0.5 && (this.wrapCount > 0 || !!this.nearestFoe(c, 1.8));                     // two hands on it when he sees it coming
+    let hold = HOLD_K * (330 + 4.2 * c.A.car + 1.6 * c.A.str) * (covered ? 1.35 : 1) * (c.secureT > 0 ? 0.95 : 1) * (this.env.wet ? 0.82 : 1) * (1 - this.env.cold * 0.06);
+    if (pocketQB) { hold *= c.windup > 0 ? 0.35 : blind > 0.3 ? 0.45 : 0.7;      // the ball out in one hand, away from his body
+      load += (110 + 2.0 * (d.A.pow || d.A.str)) * (0.3 + 0.7 * blind) * (0.5 + 0.5 * side) * (c.windup > 0 ? 1.3 : 1) * (d.diving ? 0.5 : 1); }     // the rusher chops at the ball
+    const x = load * (1 + this.gauss() * 0.1) / hold; if (PHYS.dbgF) PHYS.dbgF.push({ x, k: pocketQB ? 'qb' : this.catcher === c ? 'rec' : 'run', J, second });
+    if (x > 1) { this.fumble(n, J); return true; }
+    return false;
   }
   // Wrap = breakable spring constraint. Load above grip capacity = broken tackle.
   gripConstraint(d, n, dist, dt) {
