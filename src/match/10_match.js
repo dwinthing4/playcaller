@@ -67,7 +67,7 @@ function open(o) {
   G = { o, g: o.g, mode: o.mode || 'play', user: o.userTid, H, A, hid: H.id, aid: A.id, T: { [H.id]: H, [A.id]: A },
     kits: { [H.id]: has('kitFor') ? LG.kitFor(H, true) : null, [A.id]: has('kitFor') ? LG.kitFor(A, false) : null },
     score: { [H.id]: 0, [A.id]: 0 }, q: 1, qlen, clock: qlen, to: { [H.id]: 3, [A.id]: 3 }, poss: H.id, yl: 25, down: 1, togo: 10, ballX: 0,
-    runoff: 0, tim: RULES.timing(qlen), RUN: RULES.timing(qlen).RUN, WARN: RULES.timing(qlen).WARN, warned: {}, toChecked: false, ot: null, untimed: false, koAdj: null,
+    runoff: 0, tim: RULES.timing(qlen), RUN: RULES.timing(qlen).RUN, WARN: RULES.timing(qlen).WARN, warned: {}, toChecked: false, ot: null, untimed: false, tryAdj: null,
     st: {}, snaps: {}, perf: {}, injuries: [], pbp: [], drives: [], drive: null, fat: {}, ts: { [H.id]: { fd: 0, to: 0 }, [A.id]: { fd: 0, to: 0 } },
     stage: 'load', play: null, speed: 1, time: 0, timers: [], pat: null, kickNext: null, freeKick: false, recvFirst: null, over: false, sim: null,
     diff: (L0 && L0.diff) || 'pro', playoffs: !!(L0 && L0.phase === 'playoffs'), seed: (Math.random() * 1e9) >>> 0, playN: 0, userSlot: 'LB1', flip: false,
@@ -138,13 +138,12 @@ const lateNow = () => RULES.lateClock(G.q, G.clock, G.tim, G.playoffs);
 // into the landing zone or the end zone), squib (a low line drive that skips through the landing zone: no big return, a shorter field),
 // onside (declared, so the hands team is always ready: about 1 in 10 come back). The kicking unit picks: you on the power bar, the CPU by
 // the score and the clock. Touchback: the 35 from the air, the 20 after a bounce in the landing zone (RULES.koTouchback).
-function koFrom(kicker, free) { const adj = G.koAdj && G.koAdj.tid === kicker ? G.koAdj.yds : 0; G.koAdj = null; return Math.min(50, (free ? RULES.KO.safety : RULES.KO.from) + adj); }
+function koFrom(kicker, free) { return free ? RULES.KO.safety : RULES.KO.from; }
 function doKickoff(kicker, free, q) {
   gmKick(kicker);      // offense / defense only: who kicks, covers and returns
   const recv = opp(kicker), KT = TM(kicker), k = P(has('depthPick') ? LG.depthPick(KT, 'K', 0) : null), kp = k ? k.a.kpw : 70;
   G.freeKick = false; G.stage = 'kick';
   const visual = glOk && !G.sim && G.mode !== 'instant', from = koFrom(kicker, free), wy = RULES.kickYds(kickWx(kicker)), user = userCalls(kicker) && !G.sim, kind = user ? null : kickKindFor(kicker, free);
-  if (from !== (free ? RULES.KO.safety : RULES.KO.from)) tick(`${KT.name} kick off from ${from === 50 ? 'the 50' : 'their ' + from}: the penalty from the touchdown`);
   if (visual) {
     // a safety kick goes for distance (it has to reach the landing zone 60 yards away); a kick from the 50 just clears the end zone
     const drift = -windFor(kicker).x * 0.35, spec = qq => { const dist = clamp(57 + (kp - 60) * 0.3 + (qq != null ? (qq - 0.6) * 16 : gauss() * 5) + (free ? 5 : 0) + wy, 38, 80);
@@ -228,11 +227,12 @@ function gameOver(ms) { G.over = true; closeDrive('End of game'); G.pat = null; 
 function score(tid, pts, why, td) {
   G.score[tid] += pts; G.pbp.push(`${qTxt(G.q)} ${clockTxt(G.clock)} — ${TM(tid).abbr} ${why} (${TM(G.aid).abbr} ${G.score[G.aid]}, ${TM(G.hid).abbr} ${G.score[G.hid]})`);
   if (isU(tid) && G.mode === 'play') buzz(60);
+  const adj = !!(td && G.tryAdj && G.tryAdj.tid === tid); G.tryAdj = null;
   if (G.ot && RULES.otScore(G.ot, tid, td ? 'td' : 'fg', G.score) === 'over') { closeDrive(why); return gameOver(1800); }      // overtime (Rule 16): that score settles it
   if (td) { closeDrive('TD'); G.kickNext = tid;
     // 4-8-2-c: a touchdown as time runs out in the 4th quarter: no try when it cannot change the result
     if (!G.ot && G.q === 4 && G.clock <= 0 && !RULES.tryMatters(G.score[tid] - G.score[opp(tid)])) { G.pbp.push(`${qTxt(G.q)} 0:00 — No try: it would not change the result`); after(1500, nextSnap); return; }
-    G.pat = { tid }; after(1500, nextSnap); return; }
+    G.pat = { tid, adj }; after(1500, nextSnap); return; }      // adj: a defensive personal foul on the touchdown, half the distance on the try (14-2-3)
   G.kickNext = tid; after(1600, nextSnap);
 }
 // a safety: two points, and the team scored upon free-kicks from its 20 (11-5-2). True when it ends the game (overtime).
@@ -271,7 +271,7 @@ function startOT() {
   return after(2600, () => doKickoff(opp(recv)));
 }
 function endQuarter() {
-  const q = G.q; G.runoff = 0; G.toChecked = false; G.untimed = false; G.koAdj = null; if (G.rot) LG.rotRest(G.rot, q === 2 ? 'half' : 'quarter');
+  const q = G.q; G.runoff = 0; G.toChecked = false; G.untimed = false; G.tryAdj = null; if (G.rot) LG.rotRest(G.rot, q === 2 ? 'half' : 'quarter');
   if (G.auto && G.auto.kind === 'drive' && (q === 2 || q >= 4)) endAuto('End of the half: back to you');
   if (q === 2) { closeDrive('End of half'); G.q = 3; G.clock = G.qlen; G.to[G.hid] = G.to[G.aid] = 3; G.kickNext = G.recvFirst; G.freeKick = false; banner('HALFTIME', `${TM(G.aid).abbr} ${G.score[G.aid]} — ${TM(G.hid).abbr} ${G.score[G.hid]}`, '', 2600); return after(2600, () => (typeof RPLY !== 'undefined' ? RPLY.half(nextSnap) : nextSnap())); }
   if (q === 1 || q === 3) { G.q++; G.clock = G.qlen; banner(`END OF ${qTxt(q)}`, '', '', 1300); return after(1300, nextSnap); }
@@ -410,8 +410,9 @@ function processResult(res, info) {
   G.runoff = 0;
   // ---- two-point try
   // the try (11-3-2): two points for a touchdown by either team, so a defense that takes it back the other way scores two
-  if (two) { const ok = res.td && !res.turnover, back = res.turnover === 'int' && res.defTD; pbp(`Two-point try: ${desc}`); G.pat = null;
+  if (two) { const ok = res.td && !res.turnover, back = !!res.turnover && (res.defTD || res.type === 'deftd' || (res.type === 'fumbleLost' && res.spotZ / YDm <= 0)); pbp(`Two-point try: ${desc}`); G.pat = null;
     if (ok) { G.score[off] += 2; banner('TWO-POINT GOOD', TM(off).name, good(true), 1800); }
+    else if (res.safety && !back) { G.score[def] += 1; G.pbp.push(`${qTxt(G.q)} ${clockTxt(G.clock)} — ${TM(def).abbr} one point: a safety on the try`); banner('ONE POINT', `${TM(def).name}: a safety on the try`, good(false), 1800); }      // 11-3-2-c
     else if (back) { G.score[def] += 2; G.pbp.push(`${qTxt(G.q)} ${clockTxt(G.clock)} — ${TM(def).abbr} defensive two-point return (${TM(G.aid).abbr} ${G.score[G.aid]}, ${TM(G.hid).abbr} ${G.score[G.hid]})`); banner('TAKEN BACK FOR TWO!', `${TM(def).name} +2`, good(false), 2000); }
     else banner('NO GOOD', 'Two-point try fails', good(false), 1700);
     G.ballX = 0; if (G.ot && RULES.otTry(G.ot, off, G.score) === 'over') { gameOver(2000); return -1; } return 1900; }
@@ -665,12 +666,14 @@ function fieldGoal(tid, quality, aimR) {
   });
 }
 function kickXP(tid, aimR) {
-  G.stage = 'kick'; const fg = (has('fgProb') && fgOdds(tid, 85)) || { p: 0.94 }, k = kickerOf(tid, 'K');
-  if (!aimR && userCalls(tid) && !G.sim && glOk && G.mode !== 'instant') return kickAim('xp', tid, { d: 33, p: fg.p }, k, r => kickXP(tid, r));
+  // the kick is from the 15 (11-3-1), the 7½ after a personal foul on the touchdown (14-2-3, half the distance)
+  const xyl = G.pat && G.pat.adj ? 92.5 : 85, xd = Math.round(117 - xyl);
+  G.stage = 'kick'; const fg = (has('fgProb') && fgOdds(tid, xyl)) || { p: 0.94 }, k = kickerOf(tid, 'K');
+  if (!aimR && userCalls(tid) && !G.sim && glOk && G.mode !== 'instant') return kickAim('xp', tid, { d: xd, p: fg.p }, k, r => kickXP(tid, r));
   const good = aimR ? aimR.good : R() < fg.p;
   if (k) { addSt(k.id, 'xpa', 1); if (good) addSt(k.id, 'xpm', 1); }
   G.pat = null;
-  kickVisual('xp', tid, { dist: 33, good, miss: good ? null : aimR ? aimR.miss : pick(['wide left', 'wide right']), end: aimR && aimR.end }, () => {
+  kickVisual('xp', tid, { dist: xd, good, miss: good ? null : aimR ? aimR.miss : pick(['wide left', 'wide right']), end: aimR && aimR.end }, () => {
     if (good) G.score[tid] += 1;
     banner(good ? 'EXTRA POINT GOOD' : 'EXTRA POINT NO GOOD', `${TM(G.aid).abbr} ${G.score[G.aid]} — ${TM(G.hid).abbr} ${G.score[G.hid]}`, good === isU(tid) ? 'good' : 'bad', 1500);
     if (G.ot && RULES.otTry(G.ot, tid, G.score) === 'over') return gameOver(1500);   // 16-1: second possession TD + try decides it
@@ -687,7 +690,7 @@ function patStage() {
   startTwo(t);
 }
 function startTwo(t) {
-  G.pat.two = true; G.poss = t; G.yl = 98; G.down = 1; G.togo = 2; G.ballX = 0; G.runoff = 0;
+  G.pat.two = true; G.poss = t; G.yl = G.pat.adj ? 99 : 98; G.down = 1; G.togo = 100 - G.yl; G.ballX = 0; G.runoff = 0;
   if (G.sim) return after(0, simPlay);
   if (G.mode === 'play') return showSheet(isU(t) ? 'O' : 'D');
   autoCalls();
@@ -857,8 +860,8 @@ function standsOf(res) {
 // the penalty taken: where the ball goes, and its value for the offense
 function acceptOf(f, res, st) {
   const P0 = RULES.PEN[f.code], off = G.poss; let o, mode = 'nullify';
-  // a personal foul by the defense on a touchdown: the score stands and the 15 yards go on the kickoff (14-2-3; the try is left alone)
-  if (P0.add && res && st && st.kind === 'td') return { mode: 'stands', carry: true, ep: st.ep, txt: st.txt, sub: `${st.sub} · 15 yards on the kickoff`, o: { yds: 15, text: 'enforced on the kickoff' } };
+  // a personal foul by the defense on a touchdown: the score stands and the penalty is enforced on the try (14-2-3: half the distance)
+  if (P0.add && res && st && st.kind === 'td') return { mode: 'stands', carry: true, ep: st.ep, txt: st.txt, sub: `${st.sub} · enforced on the try`, o: { yds: 0, half: true, text: 'enforced on the try' } };
   if (P0.add && res && st && (st.kind === 'normal' || (st.kind === 'inc' && G.down < 4))) { const ny = res.type === 'inc' ? G.yl : clamp(res.spotZ / YDm, 0.5, 99.5); o = RULES.enforce({ yl: ny, down: G.down, togo: G.togo }, { code: f.code, endYl: ny }); mode = 'add'; }
   else { const endYl = res && res.type !== 'inc' && !res.turnover && !res.safety ? clamp(res.spotZ / YDm, 0.5, 99.5) : null;      // the dead-ball spot: three-and-one, a 4th-down run that came up short
     o = RULES.enforce({ yl: G.yl, down: G.down, togo: G.togo }, { code: f.code, spotYl: f.spotYl, endYl, run: !!f.run }); }
@@ -886,7 +889,7 @@ function judge(res, info) {
 }
 function settle(f, res, info, accept, ac, st) {
   const off = G.poss;
-  if (ac.mode === 'stands' && ac.carry) { G.koAdj = { tid: off, yds: 15 }; countFoul(f, 15, 'accepted'); const d = processResult(res, info); after(d < 0 ? 300 : 700, () => refCall(f, ac.o, 'accepted')); return d < 0 ? d : d + 900; }
+  if (ac.mode === 'stands' && ac.carry) { G.tryAdj = { tid: off }; countFoul(f, 7.5, 'accepted'); const d = processResult(res, info); after(d < 0 ? 300 : 700, () => refCall(f, ac.o, 'accepted')); return d < 0 ? d : d + 900; }
   if (!accept || ac.mode === 'stands') { countFoul(f, 0, 'declined'); const d = processResult(res, info); after(d < 0 ? 300 : 700, () => refCall(f, null, 'declined')); return d < 0 ? d : d + 900; }
   if (ac.mode === 'add') {      // a personal foul on top of the play: the play counts, then 15 more and a first down
     const fd0 = G.ts[off].fd, y0 = G.yl, d = processResult(res, info), o = ac.o; if (d < 0) return d;
@@ -1403,7 +1406,7 @@ function renderSheet() {
   const s = G.sheet, sh = el.sheet, T = TM(G.user), off = G.poss;
   if (s.side === 'PAT') {
     sh.innerHTML = `<div class="sh-top"><span class="side">AFTER THE TOUCHDOWN</span><span class="sit">${esc(T.name)} ${G.score[G.user]} — ${G.score[opp(G.user)]} ${esc(TM(opp(G.user)).name)}</span></div>
-      <div class="coord"><div><div class="who">YOUR CALL</div><p>Kick the extra point, or go for two from the 2-yard line.</p></div></div>
+      <div class="coord"><div><div class="who">YOUR CALL</div><p>${G.pat && G.pat.adj ? 'Their personal foul moves the try half the distance: kick it from the 7½, or go for two from the 1.' : 'Kick the extra point, or go for two from the 2-yard line.'}</p></div></div>
       <div class="sh-acts"><button class="pri on" data-act="xp">Kick extra point</button><button class="on" data-act="two">Go for two</button></div>`;
     sh.classList.add('show'); return;
   }
