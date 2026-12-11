@@ -12,7 +12,7 @@ function assetValue(a) { return a.type === 'p' ? playerValue(L.P[a.id]) : pickVa
 function evalTrade(give, get, tid) {
   const vg = sum(give.map(assetValue)), vr = sum(get.map(assetValue));
   const rel = L.rel && tid != null ? (L.rel[tid] ?? 50) : 50;
-  const need = (DIFFS[L.diff].ai > 0 ? 1.15 : L.diff === 'rookie' ? 0.95 : 1.05) * (1.12 - (rel - 50) / 220) * (coachPerk('exe4') ? 0.94 : 1);
+  const need = (L.diff === 'allpro' || L.diff === 'legend' ? 1.15 : L.diff === 'rookie' ? 0.95 : 1.05) * (1.12 - (rel - 50) / 220) * (coachPerk('exe4') ? 0.94 : 1);
   return { vg, vr, ok: vg >= vr * need && vg > 0, ratio: vr ? vg / vr : 9 };
 }
 function execTrade(O, gA, rA) {

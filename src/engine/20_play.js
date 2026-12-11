@@ -522,6 +522,10 @@ class Play {
     if (this.ret) return this.retAI(dt, env);
     const c = this.carrier, uc = this.controlled(), inp = this.input;
     if (this.qb.windup) this.windupStep(this.qb, dt);
+    // p.eyes {x,z}: where each man's head is turned (the AI below sets it every frame: the QB through his reads, zones on the QB, receivers back
+    // for the ball, pursuers on the carrier...; the animation turns the head). Unset = looking where he is going.
+    for (const p of this.players) if (p !== this.qb) p.eyes = null;
+    if (this.pass && !this.thrown) { if (this.userSide === 'O' && uc === this.qb) this.qb.eyes = this.aimAt ? v2(this.aimAt.x, this.aimAt.z) : null; this.lookStep(dt); }
     const tkU = this.chaseOn() ? this.userO : this.userD;
     if (tkU && inp.tackle) { inp.tackle = false; const p = tkU, cc = this.carrier; if (cc && cc.unit !== p.unit && p !== cc && p.upright() && p.cooldown <= 0 && !p.engaged && this.facing(p, cc) > -0.6) { const dd = Math.hypot(cc.p.x - p.p.x, cc.p.z - p.p.z); if (dd < 3.4) this.startLunge(p, cc, dd > 2.1); } }
     if (this.pass && !this.thrown && c === this.qb && !this.pressured && this.liveT > 0.3 && this.rushDist(this.qb) < 2.0) this.pressured = true;
@@ -617,32 +621,62 @@ class Play {
       return;
     }
     if (this.qbRun && this.ball.state === 'held' && this.carrier === q) { if (this.liveT < (op.scheme === 'draw' ? 0.7 : 0.3)) { locomote(q, v2(0, -1.5), dt, env); return; } this.runnerAI(q, dt, env); return; }
-    if (this.thrown || this.carrier !== q) { locomote(q, v2(q.vel.x * 0.3, q.vel.z * 0.3), dt, env); return; }
+    if (this.thrown || this.carrier !== q) { locomote(q, v2(q.vel.x * 0.3, q.vel.z * 0.3), dt, env); const B = this.ball; q.eyes = this.air && B.land ? v2(B.p.x, B.p.z) : this.carrier ? v2(this.carrier.p.x, this.carrier.p.z) : null; return; }
     // pocket passer
     if (this.qbStartZ === undefined) this.qbStartZ = q.p.z;
     const setZ = this.qbSetZ = this.qbSetZ || (this.qbStartZ < los - 3.5 ? (los - this.qbStartZ) + (op.deep ? 2.0 : 1.4) : (op.deep ? 7.0 : 6.0));
     const dz = (los - setZ) - q.p.z;
-    if (op.pa && this.liveT < 0.65) { locomote(q, v2(-this.sideX * 1.2, -1.5), dt, env); slewHeading(q, Math.atan2(-this.sideX, -0.4), 7, dt); return; }
-    if (q.windup) { locomote(q, v2(q.vel.x * 0.4, q.vel.z * 0.4), dt, env); slewHeading(q, q.windTarget && q.windTarget.p ? Math.atan2(q.windTarget.p.x - q.p.x, q.windTarget.p.z - q.p.z) : 0, 9, dt); return; }
-    // slide away from pressure
-    let px = 0, pz = 0; for (const d of this.D) { if (d.bondBy || !d.upright()) continue; const dd = Math.hypot(d.p.x - q.p.x, d.p.z - q.p.z); if (dd < 4) { px += (q.p.x - d.p.x) / dd / dd; pz += (q.p.z - d.p.z) / dd / dd; } }
-    let des = Math.abs(dz) > 0.25 && this.liveT < 1.5 ? v2(0, Math.sign(dz) * Math.min(5.5, Math.abs(dz) * 4)) : v2(px * 2.4, pz * 1.2);
-    locomote(q, des, dt, env); slewHeading(q, 0, 6, dt); q.crouchT = 0.12;
+    if (op.pa && this.liveT < 0.65) { locomote(q, v2(-this.sideX * 1.2, -1.5), dt, env); slewHeading(q, Math.atan2(-this.sideX, -0.4), 7, dt);
+      const fk = this.O.find(p => p.role === 'pp' && (p.slot === 'RB' || p.slot === 'FB')); q.eyes = fk ? v2(fk.p.x, fk.p.z) : v2(q.p.x - this.sideX * 2, q.p.z); return; }     // eyes on the fake
+    if (q.windup) { locomote(q, v2(q.vel.x * 0.4, q.vel.z * 0.4), dt, env); slewHeading(q, q.windTarget && q.windTarget.p ? Math.atan2(q.windTarget.p.x - q.p.x, q.windTarget.p.z - q.p.z) : 0, 9, dt); if (q.windTarget && q.windTarget.p) q.eyes = v2(q.windTarget.p.x, q.windTarget.p.z); return; }
+    // the drop, then pocket feel (pocketMove): climb away from the edge, slide away from pressure in his face, otherwise stay set
+    const pm = this.liveT > 0.45 ? this.pocketMove(q) : null;
+    const des = Math.abs(dz) > 0.25 && this.liveT < 1.5 && !(pm && pm.hot) ? v2(0, Math.sign(dz) * Math.min(5.5, Math.abs(dz) * 4)) : pm ? pm.v : v2();
+    // his shoulders follow his eyes through the progression (a partial turn: he can still slide and throw back the other way)
+    const ey = q.eyes; locomote(q, des, dt, env); slewHeading(q, ey ? cl(Math.atan2(ey.x - q.p.x, Math.max(1, ey.z - q.p.z)), -1, 1) * 0.6 : 0, 6, dt); q.crouchT = 0.12;
     if (this.userSide === 'O') return;                           // user throws by tapping receivers
     this.qbRead(q);
   }
+  // pocket feel: a rusher coming around the edge (beside or behind him) -> step up into the pocket; pressure in his face -> slide away from it.
+  // He stays inside the tackle box and never drifts back into the rush. Feel (awareness, and a CPU QB's level against you) decides how soon he moves.
+  pocketMove(q) {
+    const feel = cl((q.A.awr - 35) / 55, 0.25, 1.1) * cl((this.oiq || 0.85) / 0.85, 0.8, 1.3), R = 3 + 1.4 * Math.min(1, feel);
+    let up = 0, face = 0, side = 0;
+    for (const d of this.D) { if (d.bondBy || !d.upright()) continue; const dx = d.p.x - q.p.x, dz = d.p.z - q.p.z, dd = Math.hypot(dx, dz); if (dd > R || dd < 1e-3) continue;
+      const w = (R - dd) / R;
+      if (dz < 0.7 && Math.abs(dx) > 0.9) up += w;                                         // the edge closing from outside / behind: climb
+      else { face += w; side -= (Math.sign(dx) || (q.p.x > this.ballX ? -1 : 1)) * w; } }     // in his face: slide away from him
+    let vx = cl(side * 5, -3.2, 3.2) * feel, vz = Math.min(3, up * 4.5) * feel - Math.min(0.8, face * 0.8);
+    if ((q.p.x - this.ballX) * Math.sign(vx) > 3.6) vx *= 0.2;                                // the tackle box
+    if (vz > 0 && q.p.z > this.losZ - 2) vz = 0; if (vz < 0 && q.p.z < this.losZ - (this.qbSetZ || 6) - 1.2) vz = 0;
+    return { v: v2(vx, vz), hot: up + face > 0.3 };
+  }
+  // where the passer is looking: a CPU QB's eyes, or where you are aiming (your QB faces his aim). Zone defenders with their eyes on him read it.
+  qbLook() { const q = this.qb; if (!this.pass || this.thrown || this.carrier !== q || this.scramble) return null; return this.userSide === 'O' ? this.aimAt || null : q.eyes || null; }
+  lookStep(dt) {     // how long he has been staring at the same spot (smoothed): the longer, the more the underneath defenders sit on it
+    const L = this.qbLook(); if (!L) { this.lookS = null; this.stare = 0; return; }
+    if (!this.lookS) { this.lookS = v2(L.x, L.z); this.stare = 0; return; }
+    const k = Math.min(1, dt / 0.2), far = Math.hypot(L.x - this.lookS.x, L.z - this.lookS.z) > 4; this.lookS.x += (L.x - this.lookS.x) * k; this.lookS.z += (L.z - this.lookS.z) * k;
+    this.stare = far ? Math.max(0, this.stare - dt * 3) : this.stare + dt;
+  }
   // progression: primary reads in order, then check-down; pressure speeds it up; sack-avoidance
   qbRead(q) {
-    const awr = q.A.awr, op = this.op;
+    const awr = q.A.awr, op = this.op, sm = (this.oiq || 0.85) - BASE.iq;     // sm: a CPU QB's edge at the higher levels (when you are on defense)
     // the drop sets the clock: quick game is out in ~1 s, a normal read starts after a full drop, deep shots and play action take longer
     if (this.quickGame === undefined) this.quickGame = !op.pa && !op.deep && this.receivers.every(r => !r.deepR);
-    const t0 = (op.pa ? 1.75 : op.deep ? 1.55 : this.quickGame ? 0.95 : 1.3) + (80 - awr) / 160 - (this.showB ? 0.3 : 0), rt = 0.5 + (85 - awr) / 200;     // (showB: they showed blitz, he hurries it out)
-    if (this.liveT < t0) return;
+    const t0 = (op.pa ? 1.75 : op.deep ? 1.55 : this.quickGame ? 0.95 : 1.3) + (80 - awr) / 160 - (this.showB ? 0.3 : 0) - sm * 0.2, rt = (0.5 + (85 - awr) / 200) * (1 - sm * 0.45);     // (showB: they showed blitz, he hurries it out)
     if (!this.reads) { const rs = this.receivers.slice(), keys = Object.keys(op.routes || {}); rs.sort((a, b) => keys.indexOf(a.slot) - keys.indexOf(b.slot)); const check = rs.filter(r => ['RB', 'FB'].includes(r.slot) || /flat|drag|angle|screen/.test(r.routeName || '')); this.reads = { main: rs.filter(r => !check.includes(r)).slice(0, 3), check: check.length ? check : rs.slice(-1) }; }
-    const pr = this.rushDist(q), pressured = pr < 1.8, idx = Math.floor((this.liveT - t0) / rt), need = -0.45 - awr / 400, wt = cl(0.3 - awr / 650, 0.12, 0.28);
+    // his eyes: the deep middle at the top of the drop (reading the safeties), then the read he is on (where that man will be), then the checkdown
+    const idx0 = Math.floor((this.liveT - t0) / rt), main = this.reads.main, onR = this.liveT < t0 - 0.3 ? null : main[Math.max(0, idx0)] || this.reads.check[0] || main[main.length - 1];
+    if (onR && onR.upright()) { const f = this.predictRoute(onR, 0.35); q.eyes = v2(f.x, f.z); } else if (!onR) q.eyes = v2(lp(this.ballX, 0, 0.5), this.losZ + 15);
+    if (this.liveT < t0) return;
+    const pr = this.rushDist(q), pressured = pr < 1.8, idx = idx0, need = -0.45 - awr / 400, wt = cl(0.3 - awr / 650, 0.12, 0.28);
     if (q.windup || this.D.some(d => d.wrapped)) return;
-    // receivers are thrown to in rhythm: at the top of the last break, not while they are still stemming; vertical routes need time to clear
-    const ready = r => { const n = r.route ? r.route.length : 0; if (r.routeName === 'screen' || r.routeName === 'flat') return true; if (r.deepR && this.liveT < 2.05) return false; if (n <= 1) return this.liveT > (r.deepR ? 2.1 : 1.3); return r.ri >= n - 1; };
+    // receivers are thrown to in rhythm: at the top of the last break, not while they are still stemming; vertical routes need time to clear.
+    // A QB who sees it early (awareness) lets it go just before the break, to where the man will be coming out of it
+    const antic = cl((awr - 62) / 110 + sm * 0.25, 0, 0.3);
+    const ready = r => { const n = r.route ? r.route.length : 0; if (r.routeName === 'screen' || r.routeName === 'flat') return true; if (r.deepR && this.liveT < 2.05) return false; if (n <= 1) return this.liveT > (r.deepR ? 2.1 : 1.3); if (r.ri >= n - 1) return true;
+      if (r.ri === n - 2 && antic > 0 && !r.deepR) { const w = r.route[n - 2]; return Math.hypot(w.x - r.p.x, w.z - r.p.z) < Math.max(0.5, len2(r.vel)) * antic; } return false; };
     // a longer ball hangs in the air, so it needs a bigger window; a QB under duress sees less
     const tryR = (r, th, any) => { if (!r || !r.upright() || (!any && !ready(r))) return false; const o = this.openness(q, r); if (o.d > this.maxThrow(q)) return false; const deepK = Math.max(0, o.d - 15) * 0.2; if (o.open >= th + deepK) { q.windup = wt; q.windTarget = r; q.throwAnim = 0.45; return true; } return false; };
     if (op.name && /Screen/.test(op.name)) { const s = this.receivers.find(r => r.routeName === 'screen'); if (s && this.liveT > t0 + 0.25 && tryR(s, 0.6)) return; }
@@ -651,8 +685,8 @@ class Play {
       for (const r of this.reads.check) if (tryR(r, pressured ? -0.4 : -0.6, pressured)) return;
       for (const r of this.reads.main) if (tryR(r, pressured ? 0.2 : -0.3, false)) return;
       if (pressured && q.A.spd > 72 && this.r() < 0.025 * (q.A.spd - 60) / 20) { this.scramble = true; this.emit(`${q.name} takes off`, 'info'); return; }
-      // nothing there: smart QBs throw it away, others hold on and take the sack; nobody forces it into coverage
-      if (this.liveT > 3.3 || pr < 1.2) { if (q.bailT === undefined) q.bailT = this.r() < 0.4 + awr / 250 ? 0 : 9;
+      // nothing there: an aware QB feels the sack coming and throws it away, a raw one holds on and takes it; nobody forces it into coverage
+      if (this.liveT > 3.3 || pr < 1.2 + cl((awr - 60) / 100, 0, 0.3)) { if (q.bailT === undefined) q.bailT = awr + 11 * this.gauss() + 40 * sm > 60 ? 0 : 9;
         if (q.bailT === 0) { q.windup = wt; q.windTarget = 'away'; q.throwAnim = 0.45; } }
     }
   }
@@ -771,8 +805,10 @@ class Play {
       des = v2(ex * r.vmax, ez * r.vmax);                                                   // otherwise keep running the last leg (that is where the QB leads him)
       if (this.liveT > 3.2 && !r.deepR) { this.findSpace(r, dt, env, Math.max(this.losZ + 3, r.p.z - 4), r.p.z + 4); return; } }     // a go / post / fade / seam keeps running: the QB can still put it out in front of him
     locomote(r, this.aroundCarrier(r, des), dt, env); if (len2(r.vel) > 1.5) slewHeading(r, Math.atan2(r.vel.x, r.vel.z), 9, dt);
+    if (r.ri >= r.route.length - 1 && this.carrier === this.qb) r.eyes = v2(this.qb.p.x, this.qb.p.z);     // out of his last break: head around for the ball
   }
   settleSpot(r, dt, env) {     // sit in the window, slide away from the closest defender
+    r.eyes = v2(this.qb.p.x, this.qb.p.z);
     let px = 0; for (const d of this.D) { const dd = Math.hypot(d.p.x - r.p.x, d.p.z - r.p.z); if (dd < 3.5) px += (r.p.x - d.p.x) / (dd * dd + 0.2); }
     locomote(r, v2(cl(px * 3, -3, 3), 0), dt, env); slewHeading(r, Math.atan2(this.qb.p.x - r.p.x, this.qb.p.z - r.p.z), 6, dt);
   }
@@ -780,7 +816,7 @@ class Play {
     r.fsT = (r.fsT || 0) - dt;
     if (r.fsT <= 0 || !r.fsSpot) { r.fsT = 0.7; let best = null, bs = -1; for (let i = 0; i < 12; i++) { const s = v2(cl(r.p.x + (this.r() - 0.5) * 12, -FIELD.halfW + 1.5, FIELD.halfW - 1.5), lp(z0, z1, this.r())); let m = 99; for (const d of this.D) m = Math.min(m, Math.hypot(d.p.x - s.x, d.p.z - s.z)); if (m > bs) { bs = m; best = s; } } r.fsSpot = best; }
     const dx = r.fsSpot.x - r.p.x, dz = r.fsSpot.z - r.p.z, m = Math.hypot(dx, dz) || 1, sp = Math.min(r.vmax * 0.8, m * 3);
-    locomote(r, v2(dx / m * sp, dz / m * sp), dt, env); slewHeading(r, Math.atan2(this.qb.p.x - r.p.x, this.qb.p.z - r.p.z), 6, dt);
+    locomote(r, v2(dx / m * sp, dz / m * sp), dt, env); slewHeading(r, Math.atan2(this.qb.p.x - r.p.x, this.qb.p.z - r.p.z), 6, dt); r.eyes = v2(this.qb.p.x, this.qb.p.z);
   }
   scrambleDrill(r, dt, env) { this.findSpace(r, dt, env, Math.max(this.losZ + 2, this.qb.p.z + 4), this.qb.p.z + 16); }
   // ---------------- blocking ----------------
@@ -926,7 +962,7 @@ class Play {
   flowAI(d, dt, env) {     // read-step with the backfield, stay square, don't overrun
     const rb = this.O.find(p => p.role === 'rb') || this.qb, tx = lp(d.p.x, this.gapX, 0.5), tz = Math.max(this.losZ + 2.5, d.p.z - 1);
     const dx = tx - d.p.x, dz = tz - d.p.z, m = Math.hypot(dx, dz) || 1, sp = Math.min(d.vmax * 0.55, m * 2.5);
-    locomote(d, v2(dx / m * sp, dz / m * sp), dt, env); d.crouchT = 0.35; slewHeading(d, Math.atan2(rb.p.x - d.p.x, rb.p.z - d.p.z), 6, dt);
+    locomote(d, v2(dx / m * sp, dz / m * sp), dt, env); d.crouchT = 0.35; slewHeading(d, Math.atan2(rb.p.x - d.p.x, rb.p.z - d.p.z), 6, dt); d.eyes = v2(rb.p.x, rb.p.z);
   }
   rushAI(d, dt, env, runRead) {
     const q = this.carrier && this.carrier.unit === 'O' ? this.carrier : this.qb, dx = q.p.x - d.p.x, dz = q.p.z - d.p.z, dist = Math.hypot(dx, dz) || 1;
@@ -943,7 +979,7 @@ class Play {
     else if (d.edge && d.rushMove === 'speed' && d.p.z > q.p.z + 1.2) { const out = Math.sign(d.p.x - q.p.x) || 1; tx = q.p.x + out * 2.4; tz = q.p.z - 0.4; }
     if (d.gapAim != null && d.p.z > this.losZ - 0.4) { tx = d.gapAim; tz = this.losZ - 1.1; }      // a gap blitz: through his gap first, then to the ball
     const mx = tx - d.p.x, mz = tz - d.p.z, mm = Math.hypot(mx, mz) || 1, sp = runRead ? Math.min(d.vmax, mm * 3 + 1) : d.vmax;
-    locomote(d, v2(mx / mm * sp, mz / mm * sp), dt, env); d.crouchT = this.liveT < 0.6 ? 0.45 : 0.25; slewHeading(d, Math.atan2(dx, dz), 8, dt);
+    locomote(d, v2(mx / mm * sp, mz / mm * sp), dt, env); d.crouchT = this.liveT < 0.6 ? 0.45 : 0.25; slewHeading(d, Math.atan2(dx, dz), 8, dt); d.eyes = v2(q.p.x, q.p.z);
   }
   // after he crosses the line: deep men keep the top on (alley) until they are close, everyone else runs to him on the team pursuit plan
   scrFit(d) { const q = this.qb; return (d.zone && d.zone.deep) || d.job === 'deep' || (d.posName === 'S' && d.p.z - q.p.z > 9) ? 'alley' : 'attack'; }
@@ -951,7 +987,7 @@ class Play {
   qbCross() { const q = this.qb, tL = cl((this.losZ - q.p.z) / Math.max(2.5, q.vel.z + 1.5), 0, 1.2); return cl(q.p.x + q.vel.x * tL, -FIELD.halfW + 1, FIELD.halfW - 1); }
   // the spy mirrors the QB a few yards off the line, a step inside him, and leads his drift; once the QB is out of the pocket he works to where the QB will hit the line
   spyAI(d, dt, env) { const q = this.qb, iq = Math.min(1, this.iq || 0.85), tx = this.qbOutT ? lp(q.p.x, this.qbCross(), iq) : q.p.x + (q.vel.x * 0.35 - Math.sign(q.p.x - this.ballX) * 0.6) * iq, tz = Math.max(this.losZ + 4 - 0.8 * iq, q.p.z + 6.5), dx = tx - d.p.x, dz = tz - d.p.z, m = Math.hypot(dx, dz) || 1, sp = Math.min(d.vmax, m * 2.5);
-    locomote(d, v2(dx / m * sp, dz / m * sp), dt, env); d.crouchT = 0.3; slewHeading(d, Math.atan2(q.p.x - d.p.x, q.p.z - d.p.z), 6, dt); }
+    locomote(d, v2(dx / m * sp, dz / m * sp), dt, env); d.crouchT = 0.3; slewHeading(d, Math.atan2(q.p.x - d.p.x, q.p.z - d.p.z), 6, dt); d.eyes = v2(q.p.x, q.p.z); }
   coverAI(d, dt, env) {
     if ((d.hfOn || d.hfRec > this.t) && this.jamCover(d, dt, env)) return;     // pressing his man at the line
     const los = this.losZ, k = Math.min(1, dt / (d.react + 0.05));
@@ -966,6 +1002,10 @@ class Play {
       // the cushion is respect for the vertical: a receiver who is not threatening downfield (screen, flat, swing, under the line) gets closed on
       const vert = !this.pass || (this.op.pa && this.liveT < 0.9) || (v.z > 2.2 && depth > -0.5), cush = vert ? cl(d.cush - Math.max(0, depth) * 0.5 - tight * 0.45, 0.7, d.cush) : cl(1.4 - tight * 0.3, 0.8, 1.6);
       tx = r.p.x + v.x * 0.3 + (vert ? inside : 0); tz = vert ? Math.max(r.p.z + cush, r.p.z + v.z * 0.3 + 0.9) : Math.max(r.p.z + cush, Math.min(this.losZ + 0.6, r.p.z + 3)); track = r;
+      // a smarter cover man (the higher levels) reads the stem: coming up on the break he is already leaning into the next leg (undercutting it)
+      const ant = this.pass && r.route && r.ri < r.route.length - 1 ? cl((this.iq - BASE.iq) * 0.9, 0, 0.4) * cl(d.A.mcv / 80, 0.6, 1.15) : 0;
+      if (ant > 0) { const w = r.route[r.ri], nx = r.route[r.ri + 1], wd = Math.hypot(w.x - r.p.x, w.z - r.p.z); if (wd < 3) { const ax = nx.x - w.x, az = nx.z - w.z, am = Math.hypot(ax, az) || 1, k = ant * 2.2 * (1 - wd / 3); tx += ax / am * k; tz += az / am * k; } }
+      d.eyes = v2(r.p.x, r.p.z + 0.5);
     } else if (d.zone) {
       const lx = d.zone.x, lz = d.zone.z, deep = d.zone.deep, rad = deep ? 16 : 10.5 + (d.A.zcv - 60) / 10;
       // deep defenders own a slice of the field (half or third): the deepest route in it that has cleared 7 yards is theirs
@@ -980,7 +1020,16 @@ class Play {
       // the QB is out of the pocket: underneath defenders stop carrying routes deep (the safeties have them) and shade to his side, eyes on him
       if (!deep && this.qbOutT && this.pass && !this.thrown && this.iq > 0) { const iq = Math.min(1, this.iq); tz = Math.min(tz, lz + 2.5 - 1.5 * iq); tx = lp(tx, this.qbCross(), 0.35 * iq); }
       else if (deep && this.qbOutT && this.pass && !this.thrown && this.iq > 0) tx = lp(tx, this.qbCross(), 0.3 * Math.min(1, this.iq));     // and the deep man on his side stays over the top of him instead of chasing a route away
-    } else { tx = this.qb.p.x; tz = los + 5; }
+      // eyes on the QB: he reads where the passer is looking, and the longer the stare the more he sits on that throw. Underneath he steps
+      // into the throwing lane at his own depth; deep he gets over the top of it. (A smarter defense, the higher levels, reads it sooner and harder.)
+      d.eyes = v2(this.qb.p.x, this.qb.p.z);
+      const L = this.lookS; if (L && this.stare > 0.12 && !this.qbOutT && this.pass && !this.thrown) {
+        const rd = cl((this.iq - 0.6) * 0.9, 0, 0.62) * cl(d.A.awr / 82, 0.6, 1.15) * sstep(0.12, 0.75, this.stare), dl = Math.hypot(L.x - lx, L.z - lz), q = this.qb;
+        if (rd > 0 && dl < (deep ? 15 : 10)) {
+          if (deep) { tx = lp(tx, L.x, rd * 0.5); tz = Math.max(tz, lp(tz, L.z + 3, Math.min(1, rd * 1.5))); }
+          else { const ux = L.x - q.p.x, uz = L.z - q.p.z, um = Math.hypot(ux, uz) || 1, s = cl(((d.p.x - q.p.x) * ux + (d.p.z - q.p.z) * uz) / um, 2, um), px = q.p.x + ux / um * s, pz = q.p.z + uz / um * s; tx = lp(tx, px, rd); tz = lp(tz, pz, rd * 0.8); } } }
+    } else { tx = this.qb.p.x; tz = los + 5; d.eyes = v2(this.qb.p.x, this.qb.p.z); }
+    if (d.job === 'deep') d.eyes = v2(this.qb.p.x, this.qb.p.z);
     const ex = tx - d.p.x, ez = tz - d.p.z, em = Math.hypot(ex, ez), sp = Math.min(d.vmax, em * 2.8 + (track ? len2(d.seenV) * 0.95 : 0));
     locomote(d, em > 0.05 ? v2(ex / em * sp, ez / em * sp) : v2(), dt, env); d.crouchT = 0.2;
     const vel = len2(d.vel), away = d.vel.z > 3.5;
@@ -991,7 +1040,7 @@ class Play {
     if (m > 18 || (d.job === 'rush' && m > 8)) return d.job === 'rush' ? this.pursueAI(d, dt, env, 'attack') : this.coverAI(d, dt, env);
     // drive on the ball flat out, aiming just downfield of the catch point: contest it, or be there to stop the run after it
     const tx2 = L.x - d.p.x, tz2 = L.z + 0.9 - d.p.z, m2 = Math.hypot(tx2, tz2) || 1, sp = m2 > 1.2 ? d.vmax : Math.min(d.vmax, m2 * 3);
-    locomote(d, v2(tx2 / m2 * sp, tz2 / m2 * sp), dt, env); slewHeading(d, Math.atan2(dx, dz), 8, dt); d.crouchT = 0.05;
+    locomote(d, v2(tx2 / m2 * sp, tz2 / m2 * sp), dt, env); slewHeading(d, Math.atan2(dx, dz), 8, dt); d.crouchT = 0.05; d.eyes = v2(this.ball.p.x, this.ball.p.z);
     // at the catch point: get a hand on it (and go up for it if the receiver does)
     if (eta < 0.34 && m < 1.7 && !d.swatTry && d.upright()) { d.swatTry = true; if (this.r() < 0.5 + ((d.A.mcv + d.A.zcv) / 2 - 65) / 120 + (d.jump || 0) * 0.25) { d.swatT = 0.38; if (this.ball.high || this.r() < 0.35) this.jump(d); } }
   }
@@ -1002,7 +1051,7 @@ class Play {
     if (r.deepR && !B.away && (B.land.z - r.p.z) > -2 && Math.abs(B.land.x - r.p.x) < 9 && dl / eta < r.vmax * 1.12 && (!B.target || !B.target.upright() || Math.hypot(B.target.p.x - B.land.x, B.target.p.z - B.land.z) > dl)) return true;
     return false; }
   trackBall(r, dt, env) {
-    const B = this.ball, eta = Math.max(0.04, B.T - B.t), hv = Math.hypot(B.v.x, B.v.z) || 1, ux = B.v.x / hv, uz = B.v.z / hv;
+    const B = this.ball, eta = Math.max(0.04, B.T - B.t), hv = Math.hypot(B.v.x, B.v.z) || 1, ux = B.v.x / hv, uz = B.v.z / hv; r.eyes = v2(B.p.x, B.p.z);
     const ax = B.land.x - ux * 0.45, az = B.land.z - uz * 0.45, dx = ax - r.p.x, dz = az - r.p.z, m = Math.hypot(dx, dz) || 1e-6;
     const sp = m > 4 ? r.vmax : Math.min(r.vmax, m / eta * 1.15 + 0.6);
     locomote(r, v2(dx / m * sp, dz / m * sp), dt, env); r.crouchT = 0.08;
@@ -1023,7 +1072,7 @@ class Play {
       const push = pr ? (d.rushMove === 'bull' ? cl(1.3 + ((d.A.pow + d.A.str) / 2 - (b.A.pbk + b.A.str) / 2) / 30, 0.6, 2.4) : cl(0.8 + (d.A.prs - b.A.pbk) / 50, 0.4, 1.4)) : 2.2; locomote(d, v2(toC.x / m * push, toC.z / m * push), dt, env); d.crouchT = 0.4; slewHeading(d, Math.atan2(d.bondBy.p.x - d.p.x, d.bondBy.p.z - d.p.z), 5, dt); return; }
     if (d.wrapped) { const n = v2(toC.x / dist, toC.z / dist), cs = len2(c.vel); locomote(d, v2(n.x * (cs + 2.5), n.z * (cs + 2.5)), dt, env); d.crouchT = 0.5; slewHeading(d, Math.atan2(n.x, n.z), 6, dt); d.headOffset *= 0.98; return; }
     if (d.lungeT > 0) { this.lungeStep(d, c, dt, env); return; }
-    d.headOffset *= 0.9;
+    d.headOffset *= 0.9; d.eyes = v2(c.p.x, c.p.z);
     if (d.engaged && d.disengageT <= 0 && d.cooldown <= 0) d.engaged = false;
     // perceived carrier velocity: smoothed, so a cut takes a beat to register (better awareness = shorter beat).
     // A jab step only fools the men close enough to touch him: further off, a defender doesn't chase the fake, he keeps his angle
