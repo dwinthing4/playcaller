@@ -227,7 +227,7 @@ function exit(r) {
   if (r.entered && g && g === g0()) {
     const pl = g.play; if (pl && pl.players) R3D.setPlayers({ players: pl.players.filter(p => p.rp).map(p => ({ rp: p.rp, unit: home.has(p.rp.id) ? 'H' : 'A' })) }, u => (u === 'H' ? g.H : g.A), u => g.kits[u === 'H' ? g.hid : g.aid] || {});
     if (g.stage === 'kick' && pl && pl.losZ != null) R3D.setField(g.T[g.poss], g.T[other(g, g.poss)], g.H, pl.losZ, pl.losZ, true, 1); else if (g.fieldArgs) R3D.setField(...g.fieldArgs, M.camView ? M.camView() : 1);
-    R3D.flag(null); for (const f of r.reflag || []) R3D.flag(f); R3D.snapNext = true;
+    R3D.flag(null); for (const f of r.reflag || []) R3D.flag(Object.assign({}, f, { settled: true })); R3D.snapNext = true;
     stinger(null);
   }
 }

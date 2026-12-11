@@ -16,6 +16,8 @@ const ARCH = {
   SKILL: { heightIn: 73, weightLb: 200, muscle: 0.6, pads: 'sleek', arms: ARMS_ALL },
   BACK: { heightIn: 73, weightLb: 236, muscle: 0.82, pads: 'speed', arms: ARMS_ALL },
   BIG: { heightIn: 77, weightLb: 305, muscle: 0.45, pads: 'trench', arms: ARMS_ALL },
+  // the officials and the chain crew (src/render/25_officials.js): no pads, short sleeves, bare arms
+  REF: { heightIn: 72, weightLb: 198, muscle: 0.32, pads: 'ref', arms: { L: { item: 'bare', wrist: 'none' }, R: { item: 'bare', wrist: 'none' } } },
 };
 const POS_ARCH = { QB: 'SKILL', RB: 'BACK', FB: 'BACK', WR: 'SKILL', TE: 'BACK', OT: 'BIG', OG: 'BIG', C: 'BIG', DE: 'BIG', DT: 'BIG', LB: 'BACK', CB: 'SKILL', S: 'SKILL', K: 'SKILL', P: 'SKILL' };
 const POS_MASK = { QB: 'opo', RB: 'ropo', FB: 'ropo', WR: 'bullet', TE: 'ropo', OT: 'cage', OG: 'cage', C: 'cage', DE: 'ropo', DT: 'cage', LB: 'ropo', CB: 'bullet', S: '2bar', K: '2bar', P: '2bar' };
@@ -27,7 +29,11 @@ function res() { return coarse ? { body: 0.019, head: 0.0085, helm: 0.0095 } : {
 // than rendered: a tiled fabric texture in rest space, crisp kit stripes drawn from the mesh's design coordinates, seams and stitching,
 // baked occlusion, a soft cloth sheen instead of a plastic highlight, raised twill numbers, and dirt / grass that builds up in the game.
 // variant: 'body' (players' bodies), 'helm' (shell stripes, finish, scuffs), 'head' (skin), 'gear' (hair, towels, pads).
-const UK_N = { body: 34, helm: 5, head: 1, gear: 1 };
+const UK_N = { body: 36, helm: 5, head: 1, gear: 1 };
+// ground stains and wet kit, shared by every body material (set per venue and weather in applyGround): [0] mud tint, w grass share; [1] grass tint, w wet; [2] mud add, w opacity
+const SOIL = { value: [new THREE.Vector4(0.42, 0.3, 0.19, 1), new THREE.Vector4(0.3, 0.42, 0.16, 0), new THREE.Vector4(0.07, 0.05, 0.03, 0.7)] };
+// the crowd: x = time, y = how loud it is (0 quiet .. 1 on its feet); the stands bob and the team areas jump (25_officials.js drives it from the play)
+const CROWDU = { value: new THREE.Vector2(0, 0) };
 const GLSL_FN = `
 float pcLine(float d, float w) { float fw = fwidth(d) + 1e-6; return clamp((w - abs(d)) / fw + 0.5, 0.0, 1.0) * clamp(2.0 * w / fw, 0.0, 1.0); }
 vec3 pcBand(vec3 base, float d, vec3 w, vec4 c1, vec4 c2, vec4 c3, float m) {
@@ -62,6 +68,11 @@ pcC = pcBand(pcC, abs(ax - uK[4].x), vec3(uK[4].z, uK[4].w, uK[4].w), uK[5], uK[
   pcC = mix(pcC, uK[11].rgb, smoothstep(-fw, fw, sp) * on); pcC = mix(pcC, uK[9].rgb, pcLine(sp, 0.011) * on * uK[9].w); }
 pcC = pcBand(pcC, vDz.x, uK[12].xyz, uK[13], uK[14], uK[15], pcTwill * uK[12].w);
 pcC = pcBand(pcC, abs(py - uK[16].x), uK[16].yzw, uK[17], uK[18], uK[19], pcRib * (1.0 - smoothstep(uK[21].x - 0.006, uK[21].x + 0.004, py)));
+// officials' shirt: vertical stripes all the way round the torso and round each sleeve (uK[34]: x stripe pairs round the torso, y round a
+// sleeve, z shoulder x, w on; uK[35]: the stripe colour, w shoulder height). Angle round the body, so the stripes wrap like knit-in stripes.
+if (uK[34].w > 0.5) { float slX = mix(uK[34].z, uK[32].z, clamp((uK[35].w - py) / max(0.05, uK[35].w - uK[32].w), 0.0, 1.0)), onS = step(uK[10].y + 0.012, ax) * step(py, uK[35].w + 0.02);
+  float sN = onS > 0.5 ? uK[34].y * atan(ax - slX, vRest.z + 0.004) / 6.2831853 : uK[34].x * atan(vRest.x, (vRest.z - 0.006) * 1.4) / 6.2831853;
+  float fwS = min(fwidth(sN), 0.3) * 0.75 + 1e-4; pcC = mix(pcC, uK[35].rgb, smoothstep(-fwS, fwS, abs(fract(sN) - 0.5) - 0.25) * pcKnit); }
 float sideOnly = 1.0 - smoothstep(uK[10].z, uK[10].z + 0.03, py);   // side seams only: over the lumpy pad tops a plane cut reads as a zigzag
 float seam = step(0.06, ax) * (pcKnit * sideOnly * pcLine(vRest.z - uK[20].x, 0.0012) + pcTwill * pcLine(vRest.z - uK[20].y, 0.0011) * step(0.11, py));
 float stitch = pcKnit * sideOnly * step(0.06, ax) * pcLine(abs(vRest.z - uK[20].x) - 0.0042, 0.0005) + pcTwill * pcLine(py - uK[20].z - 0.008, 0.0006) + pcKnit * (pcLine(vDz.y - 0.008, 0.0006) + pcLine(vDz.y - 0.0135, 0.0006));
@@ -80,10 +91,13 @@ pcC *= 1.0 + (fx.a - 0.5) * (0.16 * pcFab + 0.12 * pcSkin) + (pcH - 0.5 * pcFab)
 pcC *= 1.0 - 0.26 * clamp(seam, 0.0, 1.0) - 0.16 * clamp(stitch, 0.0, 1.0);
 float dAmt = clamp(vDz.z * uK[23].x * 2.2 + vDz.w * uK[23].y * 1.7 + uK[23].z * (1.0 - smoothstep(uK[21].z - 0.03, uK[21].z - 0.005, py)) * step(uK[20].w - 0.06, ax) * step(0.45, py), 0.0, 1.0);
 float dn = texture2D(fabTex, vRest.xy * 2.3 + uK[23].w).a * 0.72 + fx.a * 0.28;
-float dm = smoothstep(1.0 - dAmt, 1.25 - dAmt * 0.9, dn) * step(0.001, dAmt) * (1.0 - 0.5 * pcSkin), gm = smoothstep(0.45, 0.75, fx.g * 0.45 + dn * 0.55) * (1.0 - smoothstep(0.8, 1.1, py));
-pcC = mix(pcC, pcC * mix(vec3(0.42, 0.3, 0.19), vec3(0.3, 0.42, 0.16), gm) + mix(vec3(0.07, 0.05, 0.03), vec3(0.03, 0.05, 0.015), gm), dm * 0.7);
+float dm = smoothstep(1.0 - dAmt, 1.25 - dAmt * 0.9, dn) * step(0.001, dAmt) * (1.0 - 0.5 * pcSkin), gm = smoothstep(0.45, 0.75, fx.g * 0.45 + dn * 0.55) * (1.0 - smoothstep(0.8, 1.1, py)) * pcSoil[0].w;
+// the stain is what the ground is made of today (pcSoil, set per venue and weather): mud and grass on natural grass (heavy wet mud in the rain),
+// rubber crumb and turf burn on artificial turf, wet slush in the snow. pcSoil[1].w = how wet the kit is.
+pcC = mix(pcC, pcC * mix(pcSoil[0].rgb, pcSoil[1].rgb, gm) + mix(pcSoil[2].rgb, vec3(0.03, 0.05, 0.015), gm), dm * pcSoil[2].w);
+pcC *= 1.0 - pcSoil[1].w * (0.2 * pcFab + 0.06 * pcSkin) * (0.7 + 0.3 * fx.a);
 diffuseColor.rgb *= pcC;
-float pcR = mix(mix(clamp(vMat.x * (0.9 + 0.2 * fx.a) + dm * 0.15, 0.25, 1.0), 0.5, beltM), 0.64, dcA * 0.5);
+float pcR = mix(mix(clamp(vMat.x * (0.9 + 0.2 * fx.a) + dm * 0.15, 0.25, 1.0), 0.5, beltM), 0.64, dcA * 0.5) * (1.0 - pcSoil[1].w * (0.38 * pcFab + 0.25 * pcSkin));
 float pcHm = 0.0015 * (pcKnit * fx.r + pcTwill * fx.g) + 0.0009 * pcRib * fx.b + 0.0009 * dcA - 0.0008 * clamp(seam, 0.0, 1.0) - 0.0003 * clamp(stitch, 0.0, 1.0) + pcSkin * (0.00025 * fx.a + 0.00006 * fx.r) + 0.0002 * dm * fx.g;
 float pcAO = vDuv.w, pcAOd = 0.6, pcSheen = 0.34 * pcKnit + 0.22 * pcTwill + 0.28 * pcRib + 0.08 * pcSkin;
 `;
@@ -110,6 +124,8 @@ diffuseColor.rgb *= vPal.rgb * (1.0 + (fx.a - 0.5) * 0.16 * pcSkin + (fx.g - 0.5
 float pcR = mix(0.42, clamp(roughness * (0.86 + 0.28 * fx.a), 0.3, 0.9), pcSkin), pcHm = pcSkin * (0.00015 * fx.a + 0.00005 * fx.r), pcSheen = 0.1 * pcSkin;
 // the face sits inside the helmet: darker under the brim, toward the jaw pads and deeper in
 float pcAO = (1.0 - 0.62 * smoothstep(-0.045, 0.035, vRest.y)) * (1.0 - 0.45 * smoothstep(0.045, 0.08, abs(vRest.x))) * mix(0.5, 1.0, smoothstep(0.02, 0.085, vRest.z)), pcAOd = 0.92;
+// uK[0].x = 1: an official's face in the open, only the cap brim and the jaw shade it
+pcAO = mix(pcAO, (0.8 + 0.2 * smoothstep(-0.11, -0.05, vRest.y)) * (1.0 - 0.3 * smoothstep(0.0, 0.035, vRest.y)), uK[0].x); pcAOd = mix(pcAOd, 0.6, uK[0].x);
 `;
 const FRAG_GEAR = `
 float pcSkin = 0.0;
@@ -123,13 +139,13 @@ function palMat(nSlots, kind, opts, variant = 'gear') {
   m.userData.uK = Array.from({ length: nK }, () => new THREE.Vector4()); m.userData.decal = null; m.userData.n = nSlots;
   m.onBeforeCompile = sh => {
     sh.uniforms.pal = { value: m.userData.pal }; sh.uniforms.decalMap = { value: m.userData.decal || BLANK }; sh.uniforms.fabTex = { value: fabricTex() }; sh.uniforms.uK = { value: m.userData.uK };
-    if (body) sh.uniforms.pmat = { value: m.userData.pmat };
+    if (body) { sh.uniforms.pmat = { value: m.userData.pmat }; sh.uniforms.pcSoil = SOIL; }
     let attrs = '', sumv = '', summ = ''; for (let a = 0; a < nA; a++) { attrs += `attribute vec4 w${a};\n`; for (let c = 0; c < 4; c++) { const i = a * 4 + c; if (i < nSlots) { const w = `w${a}.${'xyzw'[c]}`; sumv += `${sumv ? '+' : ''}${w}*pal[${i}]`; summ += `${summ ? '+' : ''}${w}*pmat[${i}]`; } } }
     const vary = `varying vec4 vPal;\nvarying vec4 vDuv;\nvarying vec3 vRest;\nvarying vec3 vRN;\n${body ? 'varying vec4 vMat;\nvarying vec4 vDz;\n' : ''}`;
     sh.vertexShader = sh.vertexShader.replace('#include <common>', `#include <common>\n${attrs}attribute vec4 duv;\n${body ? 'attribute vec4 dz;\nuniform vec4 pmat[' + nSlots + '];\n' : ''}uniform vec4 pal[${nSlots}];\n${vary}`)
       .replace('#include <begin_vertex>', `#include <begin_vertex>\nvPal=${sumv};vDuv=duv;vRest=position;vRN=normal;${body ? `vMat=${summ};vDz=dz;` : ''}`);
     const frag = body ? FRAG_BODY : variant === 'helm' ? FRAG_HELM : variant === 'head' ? FRAG_HEAD : FRAG_GEAR;
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\nuniform sampler2D decalMap;\nuniform sampler2D fabTex;\nuniform vec4 uK[${nK}];\n${vary}${GLSL_FN}`)
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', `#include <common>\nuniform sampler2D decalMap;\nuniform sampler2D fabTex;\nuniform vec4 uK[${nK}];\n${body ? 'uniform vec4 pcSoil[3];\n' : ''}${vary}${GLSL_FN}`)
       .replace('#include <color_fragment>', '#include <color_fragment>\n' + frag)
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = pcR;')
       .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = pcPerturb(-vViewPosition, normal, vec2(dFdx(pcHm), dFdy(pcHm)), faceDirection);')
@@ -140,7 +156,7 @@ function palMat(nSlots, kind, opts, variant = 'gear') {
   reflectedLight.directDiffuse += (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) * rim * pcSheen; }`);
     m.userData.shader = sh;
   };
-  m.customProgramCacheKey = () => 'pc2' + nSlots + kind + variant + (opts.skinning ? 's' : '');
+  m.customProgramCacheKey = () => 'pc3' + nSlots + kind + variant + (opts.skinning ? 's' : '');
   return m;
 }
 let BLANK = null;
@@ -298,14 +314,16 @@ function updateSkin(r, J) {
 // dirt and grass stains build up through the game: knees on the turf mark the legs, going down marks the jersey (and scuffs the
 // helmet), a hand in the dirt (three-point stance) marks the gloves. One uniform per rig; the shader decides where it shows.
 // Counted per contact (knee goes down, body hits the turf, hand goes down), so it does not depend on frame rate or sim speed.
+// How much each contact leaves depends on the ground today (DIRTK, set with SOIL in applyGround): wet grass marks a kit fast, turf hardly.
+let DIRTK = 1;
 function groundDirt(r, J) {
-  const g = r.gd || (r.gd = { knee: 0, down: 0, hand: 0 }), d = r.dirt;   // flags with hysteresis, so a stance hovering at the threshold counts once
+  const g = r.gd || (r.gd = { knee: 0, down: 0, hand: 0 }), d = r.dirt, K = DIRTK;   // flags with hysteresis, so a stance hovering at the threshold counts once
   let kMin = 9, hMin = 9; for (const lg of J.legs) if (lg.knee) kMin = Math.min(kMin, lg.knee.y); for (const a of J.arms) if (a.hand) hMin = Math.min(hMin, a.hand.y);
   const cy = J.chest ? J.chest.y : 9, py = J.pelvis ? J.pelvis.y : 9;
   const knee = kMin < 0.17 ? 1 : kMin > 0.28 ? 0 : g.knee, hand = hMin < 0.14 ? 1 : hMin > 0.3 ? 0 : g.hand, down = cy < 0.62 ? 1 : py < 0.4 ? Math.max(0.5, g.down) : cy > 0.85 ? 0 : g.down;
-  if (knee && !g.knee) d.x = Math.min(1, d.x + 0.07);
-  if (down > g.down) { const k = down - g.down; d.x = Math.min(1, d.x + 0.06 * k); d.y = Math.min(1, d.y + 0.13 * k); if (r.scuff) r.scuff.y = Math.min(0.4, r.scuff.y + 0.03 * k); }
-  if (hand && !g.hand) d.z = Math.min(1, d.z + 0.025);
+  if (knee && !g.knee) d.x = Math.min(1, d.x + 0.07 * K);
+  if (down > g.down) { const k = (down - g.down) * K; d.x = Math.min(1, d.x + 0.06 * k); d.y = Math.min(1, d.y + 0.13 * k); if (r.scuff) r.scuff.y = Math.min(0.4, r.scuff.y + 0.03 * k); }
+  if (hand && !g.hand) d.z = Math.min(1, d.z + 0.025 * K);
   g.knee = knee; g.down = down; g.hand = hand;
 }
 // ---------------- per-player textures ----------------
@@ -434,13 +452,70 @@ function setHelmKit(mat, kit, KS, hcol, flake, hsh, line) {
 const kitKey = k => { const S = M.kitStyle(k); return [k.jersey, k.trim, k.pants, k.pstripe, k.socks, k.helmet, k.hstripe, k.hstripe2, k.num, k.numOutline, k.shell, k.mask, k.glove, k.cleat, S.jstyle, S.pstyle, S.hstyle, S.hfinish, S.sstyle, S.nfont, S.nstyle, S.nbar, S.tvnum, S.trim2].join('|'); };
 function hideRig(r, v) { r.body.visible = v; r.gear.visible = v; if (r.extra) r.extra.visible = v; r.visible = v; }
 function disposeRig(r) { scene.remove(r.root); scene.remove(r.body); if (r.extra) scene.remove(r.extra); for (const m of r.mats) { if (m.userData.decal && !Object.values(logoTex).includes(m.userData.decal)) m.userData.decal.dispose(); m.dispose(); } }
+// ---------------- officials and the chain crew (moved by src/render/25_officials.js) ----------------
+// The players' sculpted, skinned body in build 'REF' (no pads, short loose sleeves): a striped (or plain) shirt, black pants and shoes, a cap
+// over the face mesh with short hair under it, a number on the back and the sleeves, a yellow flag tucked in the belt.
+// o: { num, shirt: 'stripes' | '#hex', collar, pants, cap, piping, skin (0..11), hair, grey (0..1), beard (0..3), long (long sleeves), ht, wt, seed }
+let capGeos = null;
+function crewCapGeo(s) {
+  if (capGeos && capGeos.s === s) return capGeos;
+  const crown = new THREE.SphereGeometry(1, 22, 9, 0, Math.PI * 2, 0, Math.PI / 2); crown.scale(0.0855 * s, 0.083 * s, 0.1045 * s); crown.rotateX(0.16); crown.translate(0, 0.024 * s, -0.008 * s);
+  const brim = new THREE.RingGeometry(0.08, 0.155, 20, 1, -Math.PI * 0.86, Math.PI * 0.72); { const p = brim.attributes.position; for (let i = 0; i < p.count; i++) { const x = p.getX(i), y = p.getY(i), r = Math.hypot(x, y); p.setXYZ(i, x * 0.86, -(r - 0.08) * 0.32, -y * 1.02); } }
+  brim.scale(s, s, s); brim.translate(0, 0.031 * s, 0.006 * s); brim.computeVertexNormals();
+  const button = new THREE.SphereGeometry(0.008 * s, 8, 5); button.translate(0, 0.108 * s, 0.004 * s);
+  // hair under the cap: a shell over the back and sides of the skull, cut off above the ears and at the nape
+  const hair = new THREE.SphereGeometry(1, 20, 10, Math.PI * 0.1, Math.PI * 1.8, Math.PI * 0.38, Math.PI * 0.27); hair.scale(0.0835 * s, 0.104 * s, 0.1025 * s); hair.rotateY(Math.PI); hair.translate(0, 0.008 * s, -0.009 * s);
+  return (capGeos = { s, parts: [crown, brim, button, hair], kind: [0, 0, 1, 2] });      // kind: 0 cap, 1 button (piping colour), 2 hair
+}
+// one mesh per official for cap, button and hair (vertex colours, one shared material): a single draw call
+function mergeGeos(list, cols) {
+  const pos = [], nor = [], cc = [], idx = []; let base = 0;
+  list.forEach((g, k) => { const p = g.attributes.position.array, n = g.attributes.normal.array, c = cols[k]; for (let i = 0; i < p.length; i++) { pos.push(p[i]); nor.push(n[i]); } for (let i = 0; i < p.length / 3; i++) cc.push(c.r, c.g, c.b);
+    if (g.index) for (const i of g.index.array) idx.push(i + base); else for (let i = 0; i < p.length / 3; i++) idx.push(i + base); base += p.length / 3; });
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(cc, 3)); g.setIndex(idx); g.computeBoundingSphere(); return g;
+}
+let capMat = null;
+let flagTuck = null;
+function crewRig(o) {
+  const arch = 'REF', base = buildBody(arch), headB = buildHead(arch), A = ARCH[arch];
+  const root = new THREE.Group(); root.matrixAutoUpdate = false; scene.add(root);
+  const bones = M.BONES.map(() => { const b = new THREE.Bone(); b.matrixAutoUpdate = false; root.add(b); return b; });
+  const sk = new THREE.Skeleton(bones, bones.map(() => new THREE.Matrix4()));
+  const WH = '#efeee8', BK = '#151518', skin = SKIN[(o.skin | 0) % SKIN.length], striped = o.shirt === 'stripes', shirt = striped ? WH : (o.shirt || WH), pants = o.pants || BK, long = !!o.long;
+  const SKm = [0.5, 0, 0, 0, 1], KN = [0.84, 1, 0, 0, 0], TW = [0.62, 0, 1, 0, 0], RB = [0.8, 0, 0, 1, 0], arm = long ? shirt : skin, armM = long ? KN : SKm;
+  const P = [shirt, o.collar || BK, pants, pants, pants, skin, skin, BK, '#2a2b30', BK, BK, pants, pants, pants, BK, arm, arm, arm, long ? BK : skin, arm, arm, arm, long ? BK : skin, arm, arm, arm, arm, skin, skin, BK, shirt, shirt];
+  const rows = [KN, RB, TW, TW, TW, SKm, SKm, [0.5, 0, 0.22, 0, 0], [0.7, 0, 0, 0, 0], [0.5, 0, 0.22, 0, 0], [0.45, 0, 0, 0, 0], TW, TW, TW, RB, armM, armM, armM, long ? RB : SKm, armM, armM, armM, long ? RB : SKm, armM, armM, armM, armM, SKm, SKm, [0.45, 0, 0, 0, 0], KN, KN];
+  const mat = palMat(M.NS, 'standard', { roughness: 0.8, metalness: 0, skinning: true }, 'body'); setPal(mat, P, rows.map(m => m[4])); setMat(mat, rows);
+  const KS = { jstyle: 'plain', pstyle: 'none', hstyle: 'none', sstyle: 'solid', nfont: 'block', nstyle: 'outline', tvnum: o.num != null ? 'sleeve' : 'none', nbar: 0, trim2: BK }, kit = { jersey: shirt, trim: BK, num: '#111113', numOutline: '#f4f3ee', pants };
+  if (o.num != null) { const t = numberTexture(String(o.num), '', kit, KS), c = t.image, x = c.getContext('2d'); x.clearRect(0, 60, 256, 196); t.needsUpdate = true; mat.userData.decal = t; }   // no chest number: back and sleeves only
+  const hsh = ((o.seed | 0) * 2654435761 >>> 0) / 4294967296;
+  setBodyKit(mat, kit, KS, base.D, hsh, false, 'K', P, 0);
+  const u = mat.userData.uK; u[23].set(0.015, 0.005, 0, hsh * 7.31);       // officials stay clean
+  if (striped) { u[34].set(9, 4, base.J.shL[0] + 0.012, 1); const c = col(BK); u[35].set(c.r, c.g, c.b, base.J.shL[1]); } else u[34].set(0, 0, 0, 0);
+  const body = new THREE.SkinnedMesh(base.geo, mat); body.bind(sk, new THREE.Matrix4()); body.frustumCulled = false; body.castShadow = true; body.receiveShadow = true; scene.add(body);
+  const gear = new THREE.Group(), hb = bones[M.BI.head]; gear.position.set(...base.J.head); hb.add(gear);
+  const hair = o.hair || '#2d1d13', g0 = o.grey || 0, hairC = hexMix(hair, '#b9b6b0', g0), bd = o.beard | 0, stub = k => hexMix(skin, hairC, k);
+  const BEARD = [[skin, skin, skin], [hairC, skin, skin], [hairC, hairC, skin], [stub(0.3), stub(0.3), stub(0.3)]][bd] || [skin, skin, skin];
+  const hm = palMat(M.NSH, 'standard', { roughness: 0.55, metalness: 0 }, 'head');
+  setPal(hm, [skin, hexMix(skin, '#4a1f1a', 0.42), hexMix('#bcb0a2', skin, 0.45), '#2a1a10', BEARD[0], BEARD[1], BEARD[2], skin, skin, skin, hexMix(hairC, '#120c08', 0.3), hexMix(skin, '#000000', 0.2)], [1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 0.4, 1]);
+  hm.userData.uK[0].set(1, 0, 0, 0);      // FRAG_HEAD: no helmet round this face (open-air shading)
+  const head = new THREE.Mesh(headB.geo, hm); head.receiveShadow = true; gear.add(head);
+  const CG = crewCapGeo(headB.scale), capC = col(o.cap || WH), cols = [capC, capC, col(o.piping || o.cap || WH), col(hairC)];
+  if (!capMat) capMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.84 });
+  const capG = mergeGeos(CG.parts, CG.kind.map((k, i) => cols[i])), cap = new THREE.Mesh(capG, capMat); cap.castShadow = true; gear.add(cap);
+  // the yellow flag tucked in the belt (hidden while it is out on the field)
+  if (!flagTuck) { flagTuck = { g: new THREE.PlaneGeometry(0.085, 0.13, 1, 2), m: new THREE.MeshStandardMaterial({ color: col('#ffd21a'), emissive: col('#3a2e00'), roughness: 0.9, side: THREE.DoubleSide }) }; flagTuck.g.translate(0, -0.085, 0); }
+  let tuck = null; if (o.flag !== false) { tuck = new THREE.Mesh(flagTuck.g, flagTuck.m); tuck.position.set(base.J.hipR[0] - 0.05, base.D.belt - 0.01, -0.105); tuck.rotation.set(0.25, 0.3, 0.12); bones[0].add(tuck); }
+  const ratio = (o.ht || A.heightIn) / A.heightIn, pg = Math.sqrt(((o.wt || A.weightLb) * 0.4536) / (95 * Math.pow((o.ht || A.heightIn) / 73, 3)));
+  return { root, bones, body, gear, extra: null, mats: [mat, hm], capG, base, m: bones.map(() => new Float64Array(12)), sz: ratio, g: ratio * Math.pow(pg / base.girth, 0.9), gb: null, dirt: null, scuff: null, visible: true, tuck, crew: true };
+}
 // ---------------- field ----------------
 // The field can be narrower (phone games): applyWidth stretches the turf and moves the borders, team-area bands, pylons and
 // benches to the current FIELD.halfW. Everything it scales is built at the full width FW.half0, and the stands always stand at
 // the full-width distance, so a desktop game after a phone game never has a wall inside the field.
 const FW = { sides: [], ends: [], bands: [], props: [], sprops: [], half0: 26.667 * YD };
 const XS = FW.half0 + 13, ZA = -10 * YD - 10, ZB = 110 * YD + 10, CZ = 50 * YD, WHITE3 = [1, 1, 1];   // stand fronts: sides at ±XS, ends at ZA / ZB
-let fieldU = null, apronU = null, flatU = null, apronMat = null, borderMat = null, bandMat2 = null, pylMat = null, skyMesh = null, skyU = null, fillL = null, envRT = null, VEN = null, wxo = null, board = null, boardT = 0;
+let fieldU = null, apronU = null, flatU = null, apronMat = null, borderMat = null, bandMat2 = null, pylMat = null, skyMesh = null, skyU = null, fillL = null, towerL = null, envRT = null, VEN = null, wxo = null, board = null, boardT = 0;
 const sunDir = new THREE.Vector3(-0.35, 0.86, -0.36).normalize();
 function applyWidth() {
   const k = FIELD.halfW / FW.half0, bw = 1.83; if (fieldMesh) fieldMesh.scale.x = k;
@@ -657,15 +732,18 @@ function grassDetail() {
 }
 // the ground shader (field, apron, borders): blade grain, broad patchiness, rubber infill on turf; on the field also the mowing pattern,
 // whose stripes are lighter or darker by which way the grass was mowed relative to the camera (a real field changes as you move round it)
-const GROUND_PARS = 'uniform sampler2D tDetail;\nuniform vec4 uMow;\nuniform float uK;\nfloat sqw( float t ) { return clamp( sin( 3.14159265 * t ) * 9.0, -1.0, 1.0 ); }\n';
+const WET = { value: 0 };      // standing water on the grass (rain): puddles that go glossy and dark
+const GROUND_PARS = 'uniform sampler2D tDetail;\nuniform vec4 uMow;\nuniform float uK;\nuniform float uWet;\nfloat sqw( float t ) { return clamp( sin( 3.14159265 * t ) * 9.0, -1.0, 1.0 ); }\n';
 function groundShader(m, U, rx, ry, kind) {
   const field = kind === 'field';
-  m.onBeforeCompile = sh => { Object.assign(sh.uniforms, U);
-    sh.fragmentShader = GROUND_PARS + sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+  m.onBeforeCompile = sh => { Object.assign(sh.uniforms, U, { uWet: WET });
+    sh.fragmentShader = GROUND_PARS + sh.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n\troughnessFactor = mix( roughnessFactor, 0.3, pcPw );').replace('#include <map_fragment>', `#include <map_fragment>
+float pcPw = 0.0;
 #ifdef USE_MAP
 { vec2 dUv = vUv * vec2( ${rx.toFixed(2)} * uK, ${ry.toFixed(2)} );
   float gb = texture2D( tDetail, dUv ).r, gp = texture2D( tDetail, dUv * 0.13 + 0.31 ).g, gq = texture2D( tDetail, dUv * 0.037 + 0.57 ).g, pel = texture2D( tDetail, dUv * 2.3 ).b;
   diffuseColor.rgb *= mix( 0.8 + 0.36 * gb, 0.93 + 0.13 * gb, uMow.w ) * ( 0.88 + 0.24 * gp ) * ( 0.92 + 0.16 * gq ) * mix( 1.0, 0.62 + 0.38 * pel, uMow.w );
+  pcPw = uWet * smoothstep( 0.55, 0.78, gq * 0.65 + gp * 0.35 ) * ( 0.7 + 0.3 * gb ); diffuseColor.rgb *= 1.0 - 0.3 * pcPw;
   ${field ? `vec2 fy = vec2( ( vUv.x - 0.5 ) * 53.333 * uK, 110.0 - 120.0 * vUv.y ); float m = 0.0;
   if ( uMow.x > 0.5 ) { if ( uMow.x < 1.5 ) m = sqw( fy.y / 5.0 ); else if ( uMow.x < 2.5 ) m = sqw( fy.y / 10.0 ); else if ( uMow.x < 3.5 ) m = sqw( fy.y / 5.0 ) * sqw( fy.x / 5.3333 ); else if ( uMow.x < 4.5 ) m = sqw( ( fy.x + fy.y ) / 7.07 ) * sqw( ( fy.x - fy.y ) / 7.07 ); else m = sqw( fy.x / 4.4444 ); }
   vec2 vd = normalize( fy * 0.9144 - cameraPosition.xz + vec2( 0.001 ) );
@@ -673,7 +751,7 @@ function groundShader(m, U, rx, ry, kind) {
   diffuseColor.rgb *= mix( 1.0, 0.1 + 0.9 * exp( -dd / 26.0 ), uMow.y );` : ''}
 }
 #endif`); };
-  m.customProgramCacheKey = () => 'ground3|' + rx + '|' + ry + '|' + kind;
+  m.customProgramCacheKey = () => 'ground4|' + rx + '|' + ry + '|' + kind;
 }
 // ---------------- sky, clouds, environment light ----------------
 function makeSky() {
@@ -958,6 +1036,18 @@ function paintBoard(force) {
 // Cutaway: when the camera has backed out beyond the stand fronts (low behind its own goal line, or the sideline view zoomed out), the
 // stand between it and the field would fill the screen. Stadium materials drop every fragment nearer the camera than it is outside.
 const CUT = { value: 0 };
+// the people in the stands stand and bob on a big play: each seat of the crowd tile (32 seats x 16 rows) is lifted on its own rhythm
+function crowdBob(m) {
+  const prev = m.onBeforeCompile, key = m.customProgramCacheKey();
+  m.onBeforeCompile = sh => { prev(sh); sh.uniforms.uCrowd = CROWDU;
+    sh.fragmentShader = 'uniform vec2 uCrowd;\n' + sh.fragmentShader.replace('#include <map_fragment>', `#ifdef USE_MAP
+	vec2 cUv = vUv;
+	if ( uCrowd.y > 0.01 ) { vec2 cc = floor( cUv * vec2( 32.0, 16.0 ) ); float ch = fract( sin( dot( cc, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 );
+		cUv.y -= uCrowd.y * step( 0.22, ch ) * max( 0.0, sin( uCrowd.x * ( 8.0 + 6.0 * ch ) + ch * 40.0 ) ) * 0.017; }
+	vec4 texelColor = texture2D( map, cUv ); texelColor = mapTexelToLinear( texelColor ); diffuseColor *= texelColor;
+#endif`); };
+  m.customProgramCacheKey = () => key + '|bob';
+}
 function cutaway(m) {
   m.onBeforeCompile = sh => { sh.uniforms.uCut = CUT;
     sh.vertexShader = 'varying float vCutD;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n\tvCutD = -mvPosition.z;');
@@ -1064,8 +1154,8 @@ function buildStadium(home, away) {
   const seatT = crowdTex(v, home, away, seatOpt, v.seed + 11), seatT2 = crowdTex(v, home, away, Object.assign({}, seatOpt, { dens: seatOpt.dens - 0.05 }), v.seed + 12);
   const add = (b, m, name, sh) => { if (name !== 'trees' && name !== 'posts') cutaway(m); const ms = b.mesh(m, name); if (ms) { ms.receiveShadow = !!sh; grp.add(ms); } return ms; };
   add(B.st, new THREE.MeshStandardMaterial({ map: concT, vertexColors: true, roughness: 0.92, side: THREE.DoubleSide }), 'structure');
-  add(B.seat, new THREE.MeshStandardMaterial({ map: seatT, vertexColors: true, roughness: 1, side: THREE.DoubleSide }), 'crowd');
-  add(B.seat2, new THREE.MeshStandardMaterial({ map: seatT2, vertexColors: true, roughness: 1, side: THREE.DoubleSide }), 'crowd2');
+  { const m1 = new THREE.MeshStandardMaterial({ map: seatT, vertexColors: true, roughness: 1, side: THREE.DoubleSide }), m2 = new THREE.MeshStandardMaterial({ map: seatT2, vertexColors: true, roughness: 1, side: THREE.DoubleSide });
+    add(B.seat, m1, 'crowd'); add(B.seat2, m2, 'crowd2'); crowdBob(m1); crowdBob(m2); }
   add(B.rib, new THREE.MeshBasicMaterial({ map: ribbonTex(home, v, r), side: THREE.DoubleSide, toneMapped: false, color: new THREE.Color(1, 1, 1).multiplyScalar(night ? 0.78 : 0.95) }), 'ribbon');
   add(B.pad, new THREE.MeshStandardMaterial({ map: padTex(home, v, r), roughness: 0.75, side: THREE.DoubleSide }), 'pads', true);
   if (B.suite.n) { const st = suiteTex(r, warm || night); add(B.suite, new THREE.MeshStandardMaterial({ map: st, emissiveMap: st, emissive: 0xffffff, emissiveIntensity: 0.04 + 0.8 * lit, roughness: 0.25, metalness: 0.35, side: THREE.DoubleSide }), 'suites'); }
@@ -1109,9 +1199,10 @@ function sidelineCrowd(T, kit, sx, r) {   // camera-facing cut-outs standing in 
     const b = i * 4; idx.push(b, b + 1, b + 2, b + 2, b + 1, b + 3); }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('corner', new THREE.Float32BufferAttribute(cor, 2)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx);
   const m = new THREE.MeshStandardMaterial({ map: figureAtlas(T, kit, r), alphaTest: 0.5, roughness: 0.85, side: THREE.DoubleSide });
-  m.onBeforeCompile = sh => { sh.vertexShader = 'attribute vec2 corner;\n' + sh.vertexShader.replace('#include <beginnormal_vertex>', 'vec3 camL = cameraPosition - ( modelMatrix * vec4( position, 1.0 ) ).xyz;\nvec2 dh = normalize( camL.xz + vec2( 0.0001 ) );\nvec3 objectNormal = normalize( vec3( dh.x, 0.35, dh.y ) );')
-    .replace('#include <begin_vertex>', 'vec3 transformed = position + vec3( dh.y, 0.0, -dh.x ) * corner.x + vec3( 0.0, corner.y, 0.0 );'); };
-  m.customProgramCacheKey = () => 'sideline-figs';
+  // they jump on a big play (CROWDU), each on his own beat
+  m.onBeforeCompile = sh => { sh.uniforms.uCrowd = CROWDU; sh.vertexShader = 'attribute vec2 corner;\nuniform vec2 uCrowd;\n' + sh.vertexShader.replace('#include <beginnormal_vertex>', 'vec3 camL = cameraPosition - ( modelMatrix * vec4( position, 1.0 ) ).xyz;\nvec2 dh = normalize( camL.xz + vec2( 0.0001 ) );\nvec3 objectNormal = normalize( vec3( dh.x, 0.35, dh.y ) );')
+    .replace('#include <begin_vertex>', 'float hop = uCrowd.y * 0.3 * max( 0.0, sin( uCrowd.x * ( 9.0 + 3.0 * fract( position.z * 1.37 ) ) + position.z * 2.7 + position.x ) );\nvec3 transformed = position + vec3( dh.y, 0.0, -dh.x ) * corner.x + vec3( 0.0, corner.y + hop, 0.0 );'); };
+  m.customProgramCacheKey = () => 'sideline-figs2';
   const ms = new THREE.Mesh(g, m); ms.frustumCulled = false; ms.userData = { sx, off: 0 }; ms.name = 'sideline'; return ms;
 }
 function tree(B, x, z, h, kind, r) {   // a billboard tree: two crossed quads
@@ -1136,10 +1227,52 @@ function setWeather(kind) {
     : new THREE.Points(g, new THREE.PointsMaterial({ color: 0xffffff, size: 0.12, transparent: true, opacity: 0.9, depthWrite: false, sizeAttenuation: true }));
   obj.frustumCulled = false; scene.add(obj); wxo = { obj, pos, seed, n, rain, t: 0 };
 }
-// ---------------- penalty flags: a yellow flag tossed onto the spot of the foul (play coordinates) ----------------
-const flagsOn = []; let flagGeo = null, flagMat = null;
-function stepFlags(dt) { for (const F of flagsOn) { F.t += dt; const u = Math.min(1, F.t / 0.62), x = F.fx + (F.x - F.fx) * u, z = F.fz + (F.z - F.fz) * u, y = 0.035 + (1 - u) * 1.85 + 2.3 * u * (1 - u);
-  F.mesh.position.set(x, y, z); if (u < 1) F.mesh.rotation.set(F.t * 7 + F.spin, F.t * 4.2, F.t * 5.3); else F.mesh.rotation.set(-Math.PI / 2 + 0.06, 0.04, F.spin); } }
+// ---------------- penalty flags: a yellow flag thrown by an official onto the spot of the foul (play coordinates) ----------------
+// It has to read on a phone: a big, bright flag (bigger on phones), a yellow streak behind it in the air, and a ring that pops on the
+// grass where it lands. The official who saw it throws it from his hand (25_officials.js: M.crewFlag); without one (replays) it comes
+// in from a few yards off.
+// ---------------- contact shadows: a soft dark patch on the grass under every body ----------------
+// The sun's shadow map only covers the box round the ball; these ground everyone, everywhere. A body on the ground gets a long one.
+// Under stadium lights at night there are four faint ones, one away from each light tower. One instanced draw for all of them.
+const BLOB = { mesh: null, n: 0, max: 260, night: false }, _bP = new THREE.Vector3(), _bQ = new THREE.Quaternion(), _bS = new THREE.Vector3(), _bM = new THREE.Matrix4(), _bY = new THREE.Vector3(0, 1, 0);
+function blobInit() {
+  const c = mkCv(64, 64), x = c.getContext('2d'), g = x.createRadialGradient(32, 32, 0, 32, 32, 31); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.45, 'rgba(255,255,255,0.6)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64);
+  const geo = new THREE.PlaneGeometry(1, 1); geo.rotateX(-Math.PI / 2);
+  const m = new THREE.MeshBasicMaterial({ color: 0x000000, alphaMap: canvasTex(c, false), transparent: true, opacity: 0.42, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  BLOB.mesh = new THREE.InstancedMesh(geo, m, BLOB.max); BLOB.mesh.frustumCulled = false; BLOB.mesh.renderOrder = 1; BLOB.mesh.count = 0; scene.add(BLOB.mesh);
+}
+function blobAdd(x, z, ang, l, w) {
+  if (BLOB.n >= BLOB.max) return; _bP.set(x, 0.016, z); _bQ.setFromAxisAngle(_bY, ang); _bS.set(w, 1, l); BLOB.mesh.setMatrixAt(BLOB.n++, _bM.compose(_bP, _bQ, _bS));
+}
+function blobBody(p, J) {
+  if (!J || !BLOB.mesh) return; const pv = J.pelvis, hd = J.head, a = J.legs[0].ankle, b = J.legs[1].ankle, S = p.size || 1;
+  let x, z, ang, l, w;
+  if (pv.y < 0.5 * S) { x = (pv.x + hd.x) / 2; z = (pv.z + hd.z) / 2; ang = Math.atan2(hd.x - pv.x, hd.z - pv.z); l = Math.hypot(hd.x - pv.x, hd.z - pv.z) + 1.25 * S; w = 0.85 * S; }
+  else { x = (a.x + b.x) * 0.3 + pv.x * 0.4; z = (a.z + b.z) * 0.3 + pv.z * 0.4; ang = Math.atan2(b.x - a.x, b.z - a.z); l = Math.hypot(b.x - a.x, b.z - a.z) + 0.62 * S; w = 0.58 * S;
+    const up = Math.max(0, Math.min(a.y, b.y) - 0.12); if (up > 0.05) { const k = 1 / (1 + up * 2.2); l *= k; w *= k; } }
+  if (BLOB.night) { blobAdd(x, z, ang, l * 0.85, w * 0.85); for (let i = 0; i < 4; i++) { const t = Math.PI / 4 + i * Math.PI / 2, dx = Math.sin(t), dz = Math.cos(t); blobAdd(x + dx * 0.5 * S, z + dz * 0.5 * S, t, 1.15 * S, 0.42 * S); } }
+  else blobAdd(x, z, ang, l, w);
+}
+const flagsOn = []; let flagGeo = null, flagMat = null, flagRingG = null;
+function stepFlags(dt) {
+  for (const F of flagsOn) {
+    F.t += dt; const t = F.t - F.delay;
+    if (t < 0) { F.mesh.visible = false; continue; }
+    F.mesh.visible = true; const u = Math.min(1, t / F.T), x = F.fx + (F.x - F.fx) * u, z = F.fz + (F.z - F.fz) * u, y = F.y0 + (0.035 - F.y0) * u + F.apex * 4 * u * (1 - u);
+    if (u < 1) { F.mesh.position.set(x, y, z); F.mesh.rotation.set(t * 9 + F.spin, t * 5.2, t * 6.3); }
+    else { const k = t - F.T, b = k < 0.25 ? Math.sin(k / 0.25 * Math.PI) * 0.07 : 0; F.mesh.position.set(F.x, 0.04 + b, F.z); F.mesh.rotation.set(-Math.PI / 2 + 0.32, 0.1, F.spin); }
+    // the streak: the last few points of the flight, fading out behind the flag
+    if (F.trail) { const P = F.trail.geometry.attributes.position, n = P.count / 2; if (u < 1) { F.hist.unshift([x, y, z]); if (F.hist.length > n) F.hist.length = n; }
+      else if (F.hist.length) F.hist.pop();
+      F.trail.visible = F.hist.length > 1; const cp = camera.position;
+      for (let i = 0; i < n; i++) { const h = F.hist[Math.min(i, F.hist.length - 1)] || [x, y, z], h2 = F.hist[Math.min(i + 1, F.hist.length - 1)] || h, dx = h2[0] - h[0], dy = h2[1] - h[1], dz = h2[2] - h[2];
+        let ox = dy * (cp.z - h[2]) - dz * (cp.y - h[1]), oy = dz * (cp.x - h[0]) - dx * (cp.z - h[2]), oz = dx * (cp.y - h[1]) - dy * (cp.x - h[0]); const ol = Math.hypot(ox, oy, oz) || 1, w = F.size * 0.4 * (1 - i / n);
+        ox *= w / ol; oy *= w / ol; oz *= w / ol; P.setXYZ(i * 2, h[0] + ox, h[1] + oy, h[2] + oz); P.setXYZ(i * 2 + 1, h[0] - ox, h[1] - oy, h[2] - oz); }
+      P.needsUpdate = true; F.trail.geometry.computeBoundingSphere(); }
+    // the pop: two yellow rings spreading out on the grass where it lands
+    if (F.ring) { const k = t - F.T; F.ring.visible = k > 0 && k < 1.3; if (F.ring.visible) { const a = (k % 0.65) / 0.65, s = F.size * (0.6 + 2.4 * a); F.ring.scale.set(s, s, 1); F.ring.material.opacity = 0.85 * (1 - a); F.ring.position.set(F.x, 0.05, F.z); } }
+  }
+}
 function stepWeather(dt) {
   if (!wxo) return; const w = wxo, P0 = w.pos, S0 = w.seed, cx = camLook.x, cz = camLook.z, fall = w.rain ? 15 : 1.3; w.t += dt;
   const WV = R3D.windV, wvx = WV ? WV.x * (w.rain ? 0.6 : 0.8) : 0, wvz = WV ? WV.z * (w.rain ? 0.6 : 0.8) : 0;     // the match sets the wind for this play (m/s, play frame): rain and snow drift with it
@@ -1163,6 +1296,10 @@ function applyAtmo() {
   sun.color.set(at.tod === 'night' && !v.led ? 0xffe5c2 : P.sun); sun.intensity = P.sunI * (wet && sunny ? 0.45 : 1) * (at.tod === 'night' && !v.led ? 0.9 : 1);
   hemi.color.set(P.sky); hemi.groundColor.set(P.gnd); hemi.intensity = P.hemiI * (wet && sunny ? 1.6 : wet ? 1.15 : 1);
   fillL.intensity = P.fill; fillL.position.set(-sunDir.x * 40, 30, -sunDir.z * 40 + 40);
+  { const lights = at.tod === 'night' || at.tod === 'dome', soft = wet || at.tod === 'overcast' || at.tod === 'dome';
+    BLOB.night = at.tod === 'night'; if (BLOB.mesh) BLOB.mesh.material.opacity = BLOB.night ? 0.15 :soft ? 0.5 : at.tod === 'dusk' ? 0.38 : 0.32;
+    if (towerL) towerL.forEach((l, i) => { const a = Math.atan2(sunDir.x, sunDir.z) + (i ? 1.95 : -1.95), e = 0.62; l.position.set(Math.sin(a) * Math.cos(e) * 50, Math.sin(e) * 50, Math.cos(a) * Math.cos(e) * 50);
+      l.color.set(at.tod === 'night' && !v.led ? 0xffe2bc : 0xf2f4ff); l.intensity = lights ? P.sunI * (at.tod === 'dome' ? 0.22 : 0.34) : 0; }); }
   renderer.toneMappingExposure = P.exp * (wet && sunny ? 1.08 : 1);
   scene.fog.color.copy(col(wet ? hexMix(P.fog, '#9aa0a6', at.tod === 'night' ? 0.15 : 0.45) : P.fog)); scene.fog.near = P.fogN * (wet ? 0.55 : 1); scene.fog.far = P.fogF * (wet ? 0.45 : 1);
   // phone games: no stand shadow. The stands stay where they are while the field narrows, so the shadow lands on the empty grass beside
@@ -1180,7 +1317,14 @@ function applyGround(home) {
   const { v, at } = VEN, turf = v.surface === 'turf';
   fieldU.uMow.value.set(MOW_ID[v.mow] || 0, turf ? 0.075 : v.mow === 'diamond' || v.mow === 'checker' ? 0.1 : 0.12, turf ? 0 : 0.4, turf ? 1 : 0);
   apronU.uMow.value.set(0, { night: 0.85, dusk: 0.25 }[at.tod] || 0, 0, turf ? 1 : 0); flatU.uMow.value.set(0, 0, 0, turf ? 1 : 0);
-  fieldMat.roughness = at.weather === 'rain' ? 0.56 : turf ? 0.8 : 0.95; fieldMat.envMapIntensity = at.weather === 'rain' ? 1.15 : turf ? 0.35 : 0.5;
+  fieldMat.roughness = at.weather === 'rain' ? 0.56 : turf ? 0.8 : 0.95; WET.value = at.weather === 'rain' ? (turf ? 0.75 : 1) : at.weather === 'snow' ? 0.3 : 0;fieldMat.envMapIntensity = at.weather === 'rain' ? 1.15 : turf ? 0.35 : 0.5;
+  { // stains on the kits: what the ground is made of today, and how wet it is (SOIL / DIRTK, read by every body material and groundDirt)
+    const rain = at.weather === 'rain', snow = at.weather === 'snow', S = SOIL.value, set = (i, r, g, b, w) => S[i].set(r, g, b, w);
+    if (turf) { set(0, 0.36, 0.36, 0.37, 0.35); set(1, 0.5, 0.62, 0.42, rain ? 0.5 : snow ? 0.3 : 0); set(2, 0.03, 0.03, 0.032, 0.5); DIRTK = rain ? 0.85 : 0.6; }        // rubber crumb, turf burn
+    else if (rain) { set(0, 0.3, 0.21, 0.13, 0.45); set(1, 0.28, 0.38, 0.14, 0.62); set(2, 0.07, 0.045, 0.025, 0.9); DIRTK = 1.9; }      // wet mud: dark, heavy, fast
+    else if (snow) { set(0, 0.5, 0.45, 0.4, 0.35); set(1, 0.34, 0.42, 0.22, 0.32); set(2, 0.1, 0.09, 0.08, 0.62); DIRTK = 1.25; }        // slush and churned mud
+    else { set(0, 0.42, 0.3, 0.19, 1); set(1, 0.3, 0.42, 0.16, 0); set(2, 0.07, 0.05, 0.03, 0.7); DIRTK = 1; }
+  }
   if (apronMat.map) apronMat.map.dispose(); apronMat.map = apronTex(v, rngOf(v.seed + 3), at.weather === 'snow'); apronMat.needsUpdate = true; apronMat.roughness = fieldMat.roughness;
   const bc = v.border === 'color' ? shadeC(home.c1 || '#1d3478', -0.1) : '#e9e9e0'; borderMat.color.copy(col(bc)); for (const m of FW.sides.concat(FW.ends)) m.visible = v.border !== 'line';
   if (sideMat) { if (sideMat.map) sideMat.map.dispose(); sideMat.map = bandTex(home, v, -1); sideMat.color.setScalar(0.9); sideMat.needsUpdate = true; }
@@ -1240,6 +1384,9 @@ const R = {
     hemi = new THREE.HemisphereLight(0xa3b4d8, 0x2b3a22, 0.34); scene.add(hemi);
     sun = new THREE.DirectionalLight(0xf4f6ff, 2.0); sun.castShadow = true; sun.shadow.mapSize.set(coarse ? 1024 : 2048, coarse ? 1024 : 2048); Object.assign(sun.shadow.camera, { left: -16, right: 16, top: 16, bottom: -16, near: 1, far: 170 }); sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.03; scene.add(sun, sun.target);
     fillL = new THREE.DirectionalLight(0xcfe0ff, 0.5); fillL.position.set(20, 25, 60); scene.add(fillL);
+    // under the lights a player is lit from every tower: two more soft key lights (no shadows), dark by day. PC only: on a phone every
+    // extra light is paid per pixel. Made here, once, so the light count never changes and no shader is rebuilt.
+    if (!coarse) towerL = [0, 1].map(() => { const l = new THREE.DirectionalLight(0xfff0d8, 0); scene.add(l); return l; });
     const c = document.createElement('canvas'); c.width = c.height = 4; BLANK = new THREE.CanvasTexture(c);
     skyMesh = makeSky(); scene.add(skyMesh);
     // the field, the apron round it, the border outside the sidelines and end lines, the two team areas, the pylons (all at full width; applyWidth fits them)
@@ -1267,6 +1414,7 @@ const R = {
     const lm = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }), lace = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.008, 0.085), lm); lace.position.set(0, 0.084, 0); ballG.add(lace); scene.add(ballG);
     ringMat = new THREE.MeshBasicMaterial({ color: 0xf2c230, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide }); ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.78, 40), ringMat); ringMesh.rotation.x = -Math.PI / 2; ringMesh.visible = false; scene.add(ringMesh);
     tgtRing = new THREE.Mesh(new THREE.RingGeometry(0.75, 0.95, 40), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide })); tgtRing.rotation.x = -Math.PI / 2; tgtRing.visible = false; scene.add(tgtRing);
+    blobInit();
     { const dc = document.createElement('canvas'); dc.width = dc.height = 64; const x = dc.getContext('2d'); x.beginPath(); x.arc(32, 32, 22, 0, 7); x.fillStyle = '#fff'; x.fill(); x.lineWidth = 7; x.strokeStyle = 'rgba(20,24,32,.7)'; x.stroke();
       const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(AIMN * 3), 3));
       aimDots = new THREE.Points(g, new THREE.PointsMaterial({ size: 0.42, map: new THREE.CanvasTexture(dc), transparent: true, depthTest: false, depthWrite: false, color: 0xffe066, sizeAttenuation: true })); aimDots.frustumCulled = false; aimDots.visible = false; aimDots.renderOrder = 20; scene.add(aimDots);
@@ -1281,6 +1429,7 @@ const R = {
   async prepare(players, kits, home, onProgress) {
     const need = new Set(), shells = new Set(), masks = new Set();
     for (const p of players) { need.add(POS_ARCH[p.pos] || 'BACK'); masks.add(M.maskStyle(p)); }
+    need.add('REF');      // the officials and the chain crew (25_officials.js)
     for (const k of kits) shells.add(k.shell || 'sleek');
     const meshes = []; for (const a of need) meshes.push(['body', a], ['head', a]); for (const s of shells) meshes.push(['helm', s]);
     const todo = []; for (const [kind, name] of meshes) { const k = meshKey(kind, name); if (outs[k]) continue; const got = await idbGet(k); if (got && got.count) outs[k] = got; else todo.push([kind, name, k]); }
@@ -1290,6 +1439,7 @@ const R = {
     for (const p of players) { const a = POS_ARCH[p.pos] || 'BACK', L3 = M.look3(p, {}, a); if (L3.hasGear) buildGear(a, L3, cache.head[a].scale); }   // gear meshes now, not mid-play
     if (onProgress) onProgress(1, todo.length > 0);
     buildVenue(home);
+    if (M.crewPrepare) M.crewPrepare(home);      // the officials and the chain crew for this game (25_officials.js)
   },
   applyWidth() { applyWidth(); },
   // venues: what a team's ground looks like (T.venue overrides any key of VENUE_OPTS), and what is on screen now
@@ -1307,9 +1457,10 @@ const R = {
   // end of a game: release every per-game GPU resource (rigs, number decals, field textures, helmet logos)
   clearPlayers() { for (const r of rigs.values()) disposeRig(r); rigs.clear(); for (const g of gearGeo.values()) if (g) g.dispose(); gearGeo.clear();
     for (const k in cache.fieldTex) { if (fieldMat && fieldMat.map === cache.fieldTex[k]) { fieldMat.map = null; fieldMat.needsUpdate = true; } cache.fieldTex[k].dispose(); delete cache.fieldTex[k]; } lastField = '';
-    for (const k in logoTex) { logoTex[k].dispose(); delete logoTex[k]; } },
+    for (const k in logoTex) { logoTex[k].dispose(); delete logoTex[k]; } if (M.crewClear) M.crewClear(); },
   // the home team's ground: its field (end zones in the home colours, the logo turned to face the camera), the visitors' sideline, today's light
   setField(offTeam, defTeam, homeTeam, losZ, fdZ, goal, view = 1) {
+    M.fieldNow = { losZ, fdZ, goal: !!goal };      // the chain crew's rods and down box (25_officials.js)
     const home = homeTeam || offTeam; useVenue(home); setAwayBand(offTeam && offTeam.id !== home.id ? offTeam : defTeam && defTeam.id !== home.id ? defTeam : null);
     { const st = scene.getObjectByName('stadium'); if (st) st.visible = st.userData.sig === VEN.v.sig; }       // a new ground's stands are built in prepare; hide the last one's meanwhile
     const key = home.id + '_' + view + '_' + VEN.sig + '_' + FIELD.halfW.toFixed(2); if (key !== lastField) { fieldMat.map = fieldTexture(home, view); fieldMat.needsUpdate = true; lastField = key; }
@@ -1319,9 +1470,11 @@ const R = {
   overlay(play, side) { if (!play) { clearOverlay(); return; } drawOverlay(play, side); },
   // draw the play. opts: {ctl: player|null, target: player|null, camMode:'O'|'D', snapCam}
   draw(play, dt, opts = {}) {
+    BLOB.n = 0;
     if (play) {
       play.updatePoses();
-      for (const p of play.players) { const r = p._rig; if (r) updateSkin(r, play.poses[p.id]); }
+      for (const p of play.players) { const r = p._rig; if (r) { const J = play.poses[p.id]; updateSkin(r, J); if (r.visible !== false) blobBody(p, J); } }
+      if (M.crewStep) M.crewStep(play, dt, opts);      // the officials and the chain crew (25_officials.js)
       const b = play.ball; if (b && b.p) { ballG.visible = true; ballG.position.set(b.p.x, b.p.y, b.p.z); ballG.scale.setScalar(opts.bigBall ? 1.9 : 1); if (b.state !== 'loose' && b.axis) { _ax.set(b.axis.x, b.axis.y, b.axis.z).normalize(); ballG.quaternion.setFromUnitVectors(_z1, _ax); if (b.state === 'air') ballG.quaternion.multiply(_q.setFromAxisAngle(_z1, (b.rot && b.rot.z) || 0)); } else if (b.rot) ballG.rotation.set(b.rot.x, b.rot.y, b.rot.z); } else if (ballG) ballG.visible = false;
       const c = opts.ctl; ringMesh.visible = !!c; if (c) { ringMesh.position.set(c.p.x, 0.02, c.p.z); ringMat.color.set(c.unit === 'O' ? 0xf2c230 : 0x5fd3ff); }
       const t = opts.target; tgtRing.visible = !!t; if (t) tgtRing.position.set(t.x, 0.025, t.z);
@@ -1330,8 +1483,9 @@ const R = {
       for (const p of play.players) if (p.upright() && p.gripUse > 0.85 && Math.hypot(p.vel.x, p.vel.z) > 4) for (const f of p.feet) if (f.planted && Math.random() < 0.2) spray(f.x, f.z, 2, 1.4, -p.acc.x / 12, -p.acc.z / 12);
       this.follow(play, dt, opts);
     }
-    else { estT += dt; const a = estT * 0.05; camPos.set(-38 * Math.cos(a), 17, 46 + 38 * Math.sin(a) * 0.6); camLook.set(0, 0, 46); camera.position.copy(camPos); camera.lookAt(camLook); camera.fov = H > W ? 62 : 48; camera.updateProjectionMatrix(); }
+    else { if (M.crewStep) M.crewStep(null, dt, opts); estT += dt; const a = estT * 0.05; camPos.set(-38 * Math.cos(a), 17, 46 + 38 * Math.sin(a) * 0.6); camLook.set(0, 0, 46); camera.position.copy(camPos); camera.lookAt(camLook); camera.fov = H > W ? 62 : 48; camera.updateProjectionMatrix(); }
     stepParticles(dt); stepWeather(dt); if (flagsOn.length) stepFlags(dt);
+    if (BLOB.mesh) { BLOB.mesh.count = BLOB.n; BLOB.mesh.instanceMatrix.needsUpdate = true; }
     sun.target.position.copy(camLook); sun.position.copy(camLook).addScaledVector(sunDir, 80); sun.target.updateMatrixWorld();   // the shadow box follows the play
     if (board && (boardT += dt) > 0.5) { boardT = 0; paintBoard(false); }
     if (skyMesh) skyMesh.position.copy(camera.position); updateCut();
@@ -1413,14 +1567,25 @@ const R = {
     if (R3D.camOverride) { const d = R3D.camOverride; camera.position.set(...d.pos); camera.lookAt(...d.look); camera.fov = d.fov || 40; camera.updateProjectionMatrix(); return; }   // QA close-ups
     if (shake > 0.002) { camera.position.x += (Math.random() - 0.5) * shake * 0.35; camera.position.y += (Math.random() - 0.5) * shake * 0.25; shake *= Math.exp(-dt * 7); }
   },
-  // penalty flag at {x, z} (thrown in from an official a few yards off); null picks them all up
+  // penalty flag at {x, z} (f.code / f.by when the match knows the foul): the official with the best look throws it from where he
+  // stands (25_officials.js), or it comes in from a few yards off (replays); null picks them all up
   flag(f) {
     if (!scene) return;
-    if (!f) { for (const F of flagsOn) scene.remove(F.mesh); flagsOn.length = 0; return; }
-    if (!flagGeo) { flagGeo = new THREE.PlaneGeometry(0.8, 0.8, 4, 4); const P = flagGeo.attributes.position; for (let i = 0; i < P.count; i++) P.setZ(i, (Math.sin(i * 12.9898) * 43758.5453 % 1) * 0.05); flagGeo.computeVertexNormals();
-      flagMat = new THREE.MeshStandardMaterial({ color: col('#ffd21a'), emissive: col("#5a4700"), roughness: 0.9, side: THREE.DoubleSide }); }
-    const mesh = new THREE.Mesh(flagGeo, flagMat); mesh.castShadow = true; mesh.renderOrder = 2; scene.add(mesh);
-    const sx = f.x > 0 ? -1 : 1; flagsOn.push({ mesh, x: f.x, z: f.z, fx: f.x + sx * (3 + Math.random() * 2), fz: f.z - 3 - Math.random() * 3, t: 0, spin: Math.random() * 6.28 }); stepFlags(0);
+    if (!f) { for (const F of flagsOn) { scene.remove(F.mesh); if (F.trail) { scene.remove(F.trail); F.trail.geometry.dispose(); } if (F.ring) { scene.remove(F.ring); F.ring.material.dispose(); } } flagsOn.length = 0; if (M.crewFlag) M.crewFlag(null); return; }
+    if (!flagGeo) { flagGeo = new THREE.PlaneGeometry(1, 1, 5, 5); const P = flagGeo.attributes.position; for (let i = 0; i < P.count; i++) { const x = P.getX(i), y = P.getY(i); P.setZ(i, Math.sin(x * 7 + y * 3) * 0.05 + Math.sin(i * 12.9898) * 0.012); } flagGeo.computeVertexNormals();
+      flagMat = new THREE.MeshStandardMaterial({ color: col('#ffd21a'), emissive: col('#6a5400'), roughness: 0.85, side: THREE.DoubleSide }); flagRingG = new THREE.RingGeometry(0.42, 0.5, 40); flagRingG.rotateX(-Math.PI / 2); }
+    const size = R3D.phone || coarse ? 0.85 : 0.62, mesh = new THREE.Mesh(flagGeo, flagMat); mesh.scale.setScalar(size); mesh.castShadow = true; mesh.renderOrder = 2; mesh.visible = false; scene.add(mesh);
+    const src = M.crewFlag && !R3D.noDirt && !f.settled ? M.crewFlag(f) : null, sx = f.x > 0 ? -1 : 1;      // settled: put back on the grass after a replay
+    const fx = src ? src.x : f.x + sx * (3 + Math.random() * 2), fz = src ? src.z : f.z - 3 - Math.random() * 3, d = Math.hypot(f.x - fx, f.z - fz);
+    const F = { mesh, x: f.x, z: f.z, fx, fz, y0: src ? src.y : 1.9, delay: src ? src.delay : 0, T: Math.min(1.05, Math.max(0.42, 0.32 + d * 0.032)), apex: Math.min(4.2, 0.9 + d * 0.11), t: 0, spin: Math.random() * 6.28, size, hist: [] };
+    if (f.settled) F.t = F.delay + F.T + 2;
+    // the streak behind it, and the ring that pops where it lands (both drawn over the grass, unlit)
+    { const n = 9, g = new THREE.BufferGeometry(), al = new Float32Array(n * 2); for (let i = 0; i < n; i++) al[i * 2] = al[i * 2 + 1] = 0.75 * (1 - i / n);
+      g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 6), 3)); g.setAttribute('alpha', new THREE.BufferAttribute(al, 1)); const idx = []; for (let i = 0; i < n - 1; i++) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 2, i * 2 + 1, i * 2 + 3); g.setIndex(idx);
+      if (!flagsOn.trailM) flagsOn.trailM = new THREE.ShaderMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, vertexShader: 'attribute float alpha; varying float vA; void main() { vA = alpha; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }', fragmentShader: 'varying float vA; void main() { gl_FragColor = vec4(1.0, 0.86, 0.18, vA); }' });
+      F.trail = new THREE.Mesh(g, flagsOn.trailM); F.trail.frustumCulled = false; F.trail.visible = false; F.trail.renderOrder = 3; scene.add(F.trail); }
+    F.ring = new THREE.Mesh(flagRingG, new THREE.MeshBasicMaterial({ color: 0xffd21a, transparent: true, opacity: 0.85, depthWrite: false })); F.ring.visible = false; F.ring.renderOrder = 3; scene.add(F.ring);
+    flagsOn.push(F); stepFlags(0);
   },
   // the passing aim line: a dotted arc along the real flight, and a ring where it comes down (green if a receiver can get there)
   aim(a) {
@@ -1460,4 +1625,6 @@ const R = {
   get coarse() { return coarse; },
 };
 Object.assign(R3D, R); Object.defineProperty(R3D, 'coarse', { get: () => coarse, configurable: true });
+// for the officials and the chain crew (src/render/25_officials.js)
+Object.assign(M, { crewRig, updateSkin, hideRig, disposeRig, blobBody, CROWDU, coarse: () => coarse, col, mkCv, canvasTex: (c, rep) => canvasTex(c, rep), scene: () => scene, camera: () => camera, renderer: () => renderer, camLook, sunDir, venue: () => VEN, FW, XS, ZA, ZB });
 })();
