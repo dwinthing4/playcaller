@@ -194,10 +194,12 @@ function passBot(B) { return pl => { const q = pl.qb, inp = pl.input; inp.x = in
   if (B.tDrop == null) B.tDrop = 0.85 + rnd() * 0.55;
   if (pl.liveT < B.tDrop || pl.t < B.next || !pl.canThrow()) return;
   B.next = pl.t + 0.13 + rnd() * 0.08; const hint = !!AS.aimHint, pr = pl.rushDist(q);
-  let best = null, bo = -9;
-  for (const r of pl.receivers) { if (!r.upright()) continue; const o = pl.openness(q, r); if (o.d > pl.maxThrow(q)) continue; const seen = o.open + gauss() * (hint ? 0.45 : 0.8) + Math.min(6, Math.max(0, o.f.z - pl.losZ)) * 0.03; if (seen > bo) { bo = seen; best = r; } }
-  const need = 0.5 - Math.min(1, (pl.liveT - B.tDrop) / 2.2) * 0.9 - (pr < 2 ? 0.5 : 0);
-  if (best && bo > need) {
+  // he wants yards: early in the play only a man downfield is worth it, later (or with a rusher on him) the open man underneath will do
+  const late = pl.liveT - B.tDrop, need = 0.55 - Math.min(1, late / 2.2) * 0.9 - (pr < 2 ? 0.5 : 0), minDepth = pr < 2.5 ? -9 : late < 0.5 ? 7 : late < 1.1 ? 3 : -9;
+  let best = null, bv = -1e9;
+  for (const r of pl.receivers) { if (!r.upright()) continue; const o = pl.openness(q, r); if (o.d > pl.maxThrow(q)) continue; const depth = o.f.z - pl.losZ, seen = o.open + gauss() * (hint ? 0.45 : 0.8);
+    if (seen < need || depth < minDepth) continue; const v = seen + cl(depth, -2, 22) * 0.08; if (v > bv) { bv = v; best = r; } }
+  if (best) {
     let f = pl.spotFlight(best.p.x, best.p.z), at = pl.predictRoute(best, f.T); for (let i = 0; i < 2; i++) { f = pl.spotFlight(at.x, at.z); at = pl.predictRoute(best, f.T); }
     const ax = at.x + gauss() * (hint ? 0.45 : 0.7), az = at.z + gauss() * (hint ? 0.6 : 0.95); f = pl.spotFlight(ax, az);
     if (!hint || pl.spotTarget(f.L, f.T) || pr < 1.3) { pl.throwSpot(ax, az); B.to = best; return; }
