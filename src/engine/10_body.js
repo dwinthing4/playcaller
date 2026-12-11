@@ -75,7 +75,12 @@ class Player {
   upright() { return this.bal === 'up' || this.bal === 'stumble'; }
 }
 
-function slewHeading(p, target, rate, dt) { const d = wrapAng(target - p.heading); p.heading = wrapAng(p.heading + cl(d, -rate * dt, rate * dt)); }
+// Facing turns: at full speed a man cannot whip his body around the way he can standing; agile players lose less of it
+function slewHeading(p, target, rate, dt) {
+  const d = wrapAng(target - p.heading), vm = p.vmax || 9, sp = p.vel ? Math.hypot(p.vel.x, p.vel.z) : 0, agi = p.A ? p.A.agi : 70;
+  const k = sp > 3 ? 1 - 0.45 * Math.min(1, (sp / vm) ** 2) * cl(1.3 - agi / 100, 0.25, 0.8) : 1;
+  p.heading = wrapAng(p.heading + cl(d, -rate * k * dt, rate * k * dt));
+}
 
 // Ground-force-limited locomotion. Desired velocity in, real acceleration out.
 function locomote(p, desired, dt, env, opts = {}) {
@@ -89,9 +94,19 @@ function locomote(p, desired, dt, env, opts = {}) {
   if (sp > 0.3) { dx = p.vel.x / sp; dz = p.vel.z / sp; }
   else { const m = Math.hypot(ax, az); if (m > 1e-6) { dx = ax / m; dz = az / m; } else { const f = p.fwd(); dx = f.x; dz = f.z; } }
   let par = ax * dx + az * dz; let px = ax - par * dx, pz = az - par * dz;
-  const propMax = (opts.lunge ? grip : p.a0 * (U ? 1.35 : 1) * Math.max(U ? 0.22 : 0, 1 - sp / p.vmax)) * (p.propK ?? 1);
-  par = par > 0 ? Math.min(par, propMax) : Math.max(par, -grip * 0.95);
-  const pm = Math.hypot(px, pz), latMax = grip * p.cut * (U ? 1.3 : 1), cutDemand = pm / latMax;
+  const agi = p.A ? p.A.agi : 70, vr = Math.min(1, sp / (p.vmax || 9));
+  // a sharp cut at speed is a plant: the outside foot digs in, he sheds speed and turns, and he cannot drive out of it until
+  // the plant is done (shorter for agile players). p.plantT / p.plantSide also tell the animation which foot.
+  if (!opts.lunge && p.upright() && sp > 4 && (p.plantT || 0) <= 0 && par < -0.35 * sp / tau) { const dm = Math.hypot(desired.x, desired.z);
+    if (dm > 2 && (desired.x * dx + desired.z * dz) / dm < 0.6) { p.plantT = cl(0.24 - agi * 0.0011, 0.1, 0.2) * (U ? 0.7 : 1); p.plantSide = Math.sign(px * p.right().x + pz * p.right().z) || 1; } }
+  if (p.plantT > 0) p.plantT -= dt;
+  const planting = p.plantT > 0;
+  const propMax = (opts.lunge ? grip : p.a0 * (U ? 1.35 : 1) * Math.max(U ? 0.22 : 0, 1 - sp / p.vmax)) * (p.propK ?? 1) * (planting ? 0.15 : 1);
+  // braking: how hard he can stop is in his feet (agility); a plant digs in harder
+  par = par > 0 ? Math.min(par, propMax) : Math.max(par, -grip * (planting ? 0.97 : 0.72 + 0.0023 * agi));
+  // turning: the sideways grip he can use shrinks with speed (a realistic turn radius at full tilt: a wide arc, or slow down and cut)
+  const spdK = 1 - cl(0.6 - (agi - 50) * 0.005, 0.3, 0.6) * vr * vr * (U ? 0.75 : 1);
+  const pm = Math.hypot(px, pz), latMax = grip * p.cut * (U ? 1.3 : 1) * spdK * (planting ? 1.1 : 1), cutDemand = pm / latMax;
   if (pm > latMax) { px *= latMax / pm; pz *= latMax / pm; }
   ax = par * dx + px; az = par * dz + pz;
   let am = Math.hypot(ax, az); if (am > grip) { ax *= grip / am; az *= grip / am; am = grip; }

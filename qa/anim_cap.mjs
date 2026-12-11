@@ -28,8 +28,8 @@ const shoot = async (who, opts = {}) => {
     const d = o.d || 5.2, side = window._capSide || (window._capSide = Math.sign(cx - (pl.ballX || 0)) || 1), a = o.a != null ? o.a : 0.35;
     const px = cx + Math.cos(a) * d * side, pz = cz + Math.sin(a) * d;
     R3D.camOverride = { pos: [px, o.h || 1.9, pz], look: [cx, 0.95, cz], fov: o.fov || 42 };
-    const a = p.an && p.an.cur ? p.an.cur.k : '-', sp = Math.hypot(p.vel.x, p.vel.z);
-    return `${p.label} ${p.bal} ${a} v${sp.toFixed(1)} t${pl.liveT.toFixed(2)}`;
+    const ak = p.an && p.an.cur ? p.an.cur.k : '-', sp = Math.hypot(p.vel.x, p.vel.z);
+    return `${p.label} ${p.bal} ${ak} v${sp.toFixed(1)} t${pl.liveT.toFixed(2)}`;
   }, [who, opts]);
   await page.waitForTimeout(60);
   const buf = await page.screenshot({ type: 'jpeg', quality: 80 });
@@ -63,6 +63,7 @@ for (let k = 0; k < NPL; k++) {
     await step(9);
   }
   await page.evaluate(() => { window._capSide = 0; });
+  if (live.length < 4) { console.log(`play ${k}: ${kind} ended at the snap (spike / kneel / pre-snap flag), skipped`); await page.evaluate(() => { R3D.camOverride = null; MATCH._G.paused = false; }); k--; continue; }
   for (let i = 0; i < 20; i++) { dead.push(await shoot('carrier', { d: 6.5, fov: 46, h: 2.4 })); await step(12); }
   await sheet(pre, `sheet_${TAG}_${k}_pre.png`, 4);
   for (let s = 0; s * 20 < live.length; s++) await sheet(live.slice(s * 20, s * 20 + 20), `sheet_${TAG}_${k}_live${s}.png`);
