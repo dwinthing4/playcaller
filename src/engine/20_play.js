@@ -6,8 +6,29 @@
 const { G, DT, FIELD, latM, v2, len2, cl, lp, smooth, sstep, V3, add3, sub3, mul3, dot3, norm3, wrapAng, physFrom, Player, slewHeading, locomote, startFall, balance, gait, hitBody, bodyDynamics, bodyOverlap, quickCaps, poseBody, poseArms } = PHYS._;
 const OLS = { LT: 1, LG: 1, C: 1, RG: 1, RT: 1 };
 const HOLD_K = 0.82;     // carry security scale (stripCheck): sets the fumble rate
-// iq: how smart the defense playing against the user is (angles, leverage, not biting on a jab, adjusting to what he keeps doing). CPU vs CPU and your own teammates use pro.
-const DIFF = { rookie: { ai: -6, user: 6, react: 0.08, tk: -0.06, iq: 0.55 }, pro: { ai: 0, user: 0, react: 0, tk: 0, iq: 0.85 }, allpro: { ai: 4, user: 0, react: -0.03, tk: 0.04, iq: 1 }, legend: { ai: 8, user: -2, react: -0.06, tk: 0.08, iq: 1.1 } };
+// The levels: what the CPU side playing against you gets (CPU vs CPU and your own teammates always play at BASE, the old Pro).
+//   ai / user: rating points for the CPU's / your players (speed and acceleration get half: they play smarter and surer, not superhuman)
+//   react: seconds added to the CPU's reaction and recognition (negative = quicker)   tk: tackle security (wrap quality x (1 + tk))
+//   iq: football smarts of the CPU side (angles and leverage, not biting on a jab, reading the QB's eyes, a CPU QB's reads and pocket feel)
+//   learn: how fast they learn what you keep doing (the in-game film, the QB scouting, the coordinator's adjustments)
+// Rookie is the old Pro; each level up is a clear step (Legend: a skilled player has to earn every yard). The assists you get are PHYS.assist.
+const BASE = { ai: 0, user: 0, react: 0, tk: 0, iq: 0.85, learn: 1 };
+const DIFF = {
+  rookie: BASE,
+  pro: { ai: 4, user: 0, react: -0.035, tk: 0.05, iq: 1.0, learn: 1.3 },
+  allpro: { ai: 8, user: -1, react: -0.065, tk: 0.09, iq: 1.15, learn: 1.6 },
+  legend: { ai: 12, user: -3, react: -0.09, tk: 0.13, iq: 1.3, learn: 2.0 },
+};
+// what the game does for you at each level: the green aim ring (a receiver can get there), OVR on the receiver tags, how much tighter your
+// own throws land than the CPU's (throwK x the passer's scatter), how readily the man in front bites on your juke, how close your defender
+// has to be before he takes the tackle on his own (m), and how much quicker you fight off a block by working the stick
+const ASSIST = {
+  rookie: { aimHint: true, tags: true, throwK: 0.75, jukeK: 1, autoTk: 1.7, shedK: 0.75 },
+  pro: { aimHint: true, tags: true, throwK: 0.83, jukeK: 0.9, autoTk: 1.55, shedK: 0.82 },
+  allpro: { aimHint: false, tags: true, throwK: 0.9, jukeK: 0.8, autoTk: 1.4, shedK: 0.9 },
+  legend: { aimHint: false, tags: false, throwK: 1, jukeK: 0.7, autoTk: 1.25, shedK: 0.97 },
+};
+const assistFor = lvl => ASSIST[lvl] || ASSIST.pro;
 
 const R_TB = k => k === 'punt' ? 'Into the end zone: touchback' : 'He takes a knee: touchback';
 class Play {
@@ -17,7 +38,8 @@ class Play {
     this.fx = []; this.events = []; this.poses = {}; this.near = {}; this.stats = {}; this.perf = {}; this.bigHit = 0; this.broken = 0;
     this.losZ = o.losZ; this.ballX = cl(o.ballX || 0, -FIELD.hashX, FIELD.hashX); this.op = o.op; this.dp = o.dp; this.offUnit = 'O';
     this.pass = o.op.type === 'pass'; this.kind = this.pass ? 'pass' : 'run'; this.air = false; this.thrown = false; this.handed = false;
-    this.diff = DIFF[o.diff || 'pro'] || DIFF.pro; this.userSide = o.userSide || null; this.iq = this.userSide === 'O' ? this.diff.iq : DIFF.pro.iq;
+    this.userSide = o.userSide || null; this.lvl = DIFF[o.diff] ? o.diff : 'pro'; this.diff = this.userSide ? DIFF[this.lvl] : BASE; this.as = this.userSide ? assistFor(this.lvl) : ASSIST.rookie;
+    this.iq = this.userSide === 'O' ? this.diff.iq : BASE.iq; this.oiq = this.userSide === 'D' ? this.diff.iq : BASE.iq; this.cx = this.userSide === 'O' ? Math.max(0, this.iq - BASE.iq) : 0;      // iq: the defense's smarts, oiq: the offense's (the CPU side against you plays at your level)
     this.input = { x: 0, z: 0 }; this.userTouched = false; this.contactZ = null; this.fpZ = null;
     const wx = o.wx || null, wtr = o.weather || (wx && wx.weather) || 'clear';
     this.env = (wtr === 'rain' || wtr === 'snow') ? { mu: wtr === 'snow' ? 0.96 : 1.0, wet: true, snow: wtr === 'snow' } : { mu: 1.2, wet: false };     // slick footing (and slips on hard cuts, see locomote)
@@ -37,15 +59,19 @@ class Play {
   setup() {
     const o = this.o, op = this.op, dp = this.dp, los = this.losZ, bx = this.ballX, flip = op.flip ? -1 : 1;
     const fat = o.fatigue || {};
-    const mk = (e, unit, bonus) => {
-      const pr = physFrom(e.rp, bonus, fat[e.rp.id] ?? 1);
+    const mk = (e, unit, bonus, dB) => {
+      // the level's rating points: speed and acceleration get three quarters of them (the CPU plays smarter and surer at the top levels, not superhuman)
+      const ra = e.rp.a || {}, rp = dB ? Object.assign({}, e.rp, { a: Object.assign({}, ra, { spd: (ra.spd ?? 50) - dB * 0.25, acc: (ra.acc ?? 50) - dB * 0.25 }) }) : e.rp, en = cl(fat[e.rp.id] ?? 1, 0, 1);
+      const pr = physFrom(rp, bonus, en);
+      pr.vmax *= 1 - 0.07 * (1 - en);                         // tired legs: a step slower at the top end too (and he reacts later, see the defense below)
       const dyM = (unit === 'O' ? flip : 1) * latM(e.dy);
       const x = cl(bx - dyM, -FIELD.halfW + 0.8, FIELD.halfW - 0.8), z = los + e.dx * YD * (unit === 'O' ? 1 : 1);
-      return new Player(Object.assign(pr, { id: unit + e.slot, pid: e.rp.id, rp: e.rp, unit, slot: e.slot, posName: e.rp.pos || e.pos, label: e.slot, num: e.rp.num, name: e.rp.ln, x, z: unit === 'O' ? Math.min(z, los - 0.7) : Math.max(z, los + 0.75), heading: unit === 'O' ? 0 : Math.PI }));
+      const pl = new Player(Object.assign(pr, { id: unit + e.slot, pid: e.rp.id, rp: e.rp, unit, slot: e.slot, posName: e.rp.pos || e.pos, label: e.slot, num: e.rp.num, name: e.rp.ln, x, z: unit === 'O' ? Math.min(z, los - 0.7) : Math.max(z, los + 0.75), heading: unit === 'O' ? 0 : Math.PI }));
+      pl.tired = 1 - en; return pl;
     };
-    const offB = (o.off.bonus || 0) + (this.userSide === 'O' ? this.diff.user : this.userSide === 'D' ? this.diff.ai : 0);
-    const defB = (o.def.bonus || 0) + (this.userSide === 'D' ? this.diff.user : this.userSide === 'O' ? this.diff.ai : 0);
-    this.O = o.off.list.map(e => mk(e, 'O', offB)); this.D = o.def.list.map(e => mk(e, 'D', defB));
+    const oDB = this.userSide === 'O' ? this.diff.user : this.userSide === 'D' ? this.diff.ai : 0, dDB = this.userSide === 'D' ? this.diff.user : this.userSide === 'O' ? this.diff.ai : 0;
+    const offB = (o.off.bonus || 0) + oDB, defB = (o.def.bonus || 0) + dDB;
+    this.O = o.off.list.map(e => mk(e, 'O', offB, oDB)); this.D = o.def.list.map(e => mk(e, 'D', defB, dDB));
     this.players = this.O.concat(this.D);
     const bySlot = s => this.O.find(p => p.slot === s);
     this.qb = bySlot('QB') || this.O.find(p => p.posName === 'QB') || this.O[5];
@@ -94,9 +120,10 @@ class Play {
       const awr = d.A.awr; d.recog = d.dl ? 0.05 : d.posName === 'LB' ? cl(0.5 - awr / 300, 0.16, 0.45) : cl(0.75 - awr / 260, 0.3, 0.7);
       d.recog += this.diff.react * (this.userSide === 'O' ? 1 : this.userSide === 'D' ? -1 : 0);
       d.react = cl(0.3 - awr / 520 + (this.userSide === 'O' ? this.diff.react : 0), 0.08, 0.36);
+      if (d.tired) { d.recog += 0.08 * d.tired; d.react += 0.07 * d.tired; }       // a tired man reads it and gets going a beat later
       if (dp.surprise) { d.recog += 0.4; d.react += 0.06; }                // a fake: they lined up for a kick
     }
-    this.assignCoverage(); this.applyFilm(); this.applyScout();
+    this.assignCoverage(); this.applyFilm(); this.applyScout(); this.planStunt();
     this.applyCalls();      // your calls at the line: spy, double, gap blitz, show blitz (see "calls at the line" below)
     // receivers and corners line up in a staggered stance: the inside foot back
     for (const p of this.players) { if (p.posName !== 'WR' && p.posName !== 'CB') continue; const back = p.unit === 'O' ? -1 : 1, inX = Math.sign(this.ballX - p.p.x) || 1, r = p.right();
@@ -111,6 +138,15 @@ class Play {
     this.userD = null;
     if (this.userSide === 'D') this.userD = this.D.find(d => d.slot === o.userSlot) || this.D.find(d => d.posName === 'LB') || this.D[4];
     this.updatePoses();
+  }
+  // a twist up front (some snaps, more for a pressure team): on one side the end crashes inside first and the tackle sits a beat, then loops
+  // around behind him. A line that passes them off (passPro re-picks the free man) is fine; one that chases its first man gives up the loop.
+  planStunt() {
+    if (this.ret || this.dp.form === 'Goal Line D' || this.dp.surprise) return;
+    const st = this.o.def.style, p = st === 'Blitz Heavy' ? 0.26 : st === 'Cover 2' ? 0.2 : 0.15; if (this.r() >= p) return;
+    const sd = this.r() < 0.5 ? -1 : 1, bx = this.ballX, dl = this.D.filter(d => d.dl && d.job === 'rush' && d.gapAim == null && !d.contain && (d.p.x - bx) * sd > 0.3).sort((a, b) => (b.p.x - a.p.x) * sd);
+    if (dl.length < 2) return; const end = dl[0], tk = dl[1]; if (Math.abs(end.p.x - tk.p.x) > 6) return;
+    end.stunt = { k: 'pen', x: tk.p.x, until: 0.75 }; tk.stunt = { k: 'loop', x: end.p.x + sd * 0.8, wait: 0.32, until: 1.25 }; end.rushMove = 'bull'; tk.rushMove = 'speed';
   }
   pickRushMove(d) {
     const A = d.A, sp = A.prs * 0.6 + A.spd * 0.4, pw = A.pow * 0.6 + A.str * 0.4, fi = A.prs * 0.5 + A.agi * 0.5;
@@ -152,7 +188,7 @@ class Play {
   }
   // the defense has seen this play before (it ran it on them earlier): it reads it faster and keys on what hurt it, the side the run went or the receiver the ball went to
   applyFilm() {
-    const F = this.dp && this.dp.film, k = F ? cl(F.k || 0, 0, 0.9) : 0; this.filmK = k; if (!k) return;
+    const F = this.dp && this.dp.film, k = F ? cl((F.k || 0) * (this.diff.learn || 1), 0, 0.9) : 0; this.filmK = k; if (!k) return;     // (learn: the top levels pick it up quicker)
     for (const d of this.D) { d.recog = Math.max(0.03, d.recog - 0.22 * k); d.react = Math.max(0.06, d.react - 0.06 * k); }
     if (F.type === 'run') { for (const d of this.D) if (!d.dl && (d.posName === 'LB' || d.posName === 'S') && d.job !== 'man' && d.job !== 'deep') { d.p.x = cl(d.p.x + this.sideX * 1.4 * k, -FIELD.halfW + 1, FIELD.halfW - 1); this.resetFeet(d); } return; }
     const r = F.tgt && this.receivers.find(x => x.slot === F.tgt); if (!r) return;
@@ -164,10 +200,10 @@ class Play {
   // a QB who keeps running on them (dp.scout.k: the match's scouting of this game, see PHYS.qbScout), or one with real wheels: they spy him
   // (the hook linebacker mirrors the QB instead of dropping), the edge rushers keep contain, and the second level reads him quicker
   applyScout() {
-    const sc = cl((this.dp && this.dp.scout && this.dp.scout.k) || 0, 0, 1), q = this.qb, legs = q && q.A ? cl(((q.A.spd || 60) - 70) / 45, 0, 0.35) : 0, iq = this.iq || 0.85;
-    this.scoutK = sc; if (sc + legs <= 0.02) return;
+    const sc = cl(((this.dp && this.dp.scout && this.dp.scout.k) || 0) * (this.diff.learn || 1), 0, 1), q = this.qb, legs = q && q.A ? cl(((q.A.spd || 60) - 70) / 45, 0, 0.35) : 0, iq = this.iq || 0.85, ex = Math.max(0, iq - BASE.iq);     // ex: the higher levels respect a QB who can run before he has even done it
+    this.scoutK = sc; if (sc + legs + ex <= 0.02) return;
     const had = this.D.find(d => d.job === 'spy'); if (had && sc > 0.3) had.qbSpy = true;     // the spare man already spying: he stays on the QB (no peeling off to a back leaking out)
-    if (this.r() < cl((sc * 1.25 + legs) * Math.min(1, iq + 0.15), 0, 0.95) && !had) {
+    if (this.r() < cl((sc * 1.25 + legs) * Math.min(1, iq + 0.15) + ex * 0.45 * (0.4 + legs * 2), 0, 0.95) && !had) {
       const mid = d => Math.abs(d.zone.x - this.ballX) * 0.15 - (d.A.spd || 60) * 0.1, under = this.D.filter(d => d.zone && !d.zone.deep), cand = under.filter(d => d.posName === 'LB' || d.posName === 'S').sort((a, b) => mid(a) - mid(b))[0] || under.sort((a, b) => mid(a) - mid(b))[0];     // (the quickest hook/curl player, a step toward the middle)
       // all-man with nobody spare: a blitzer stays home to spy instead (or, once they have really seen it, one of two deep safeties comes down to spy, and failing that the quickest end drops off the rush)
       const deep = this.D.filter(d => d.zone && d.zone.deep && d.posName === 'S'), spare = cand || this.D.filter(d => d.job === 'rush' && !d.dl).sort((a, b) => b.A.spd - a.A.spd)[0]
@@ -175,7 +211,7 @@ class Play {
       if (spare) { spare.job = 'spy'; spare.zone = null; spare.rushMove = null; spare.qbSpy = true; }
     }
     // contain: the ends line up a step wider and keep the QB inside them (they give up some pass rush for it)
-    if (this.r() < sc * 1.3 * Math.min(1, iq + 0.1)) for (const d of this.D) if (d.edge && d.job === 'rush') { d.contain = true; const sd = Math.sign(d.p.x - this.ballX) || 1; d.p.x = cl(d.p.x + sd * 1.2 * Math.min(1, iq), -FIELD.halfW + 1, FIELD.halfW - 1); this.resetFeet(d); }
+    if (this.r() < sc * 1.3 * Math.min(1, iq + 0.1) + ex * 0.5) for (const d of this.D) if (d.edge && d.job === 'rush') { d.contain = true; const sd = Math.sign(d.p.x - this.ballX) || 1; d.p.x = cl(d.p.x + sd * 1.2 * Math.min(1, iq), -FIELD.halfW + 1, FIELD.halfW - 1); this.resetFeet(d); }
     for (const d of this.D) if (!d.dl) d.react = Math.max(0.06, d.react - 0.05 * sc * iq);
   }
   resetFeet(p) { const r = p.right(); p.feet.forEach(f => { f.x = p.p.x + r.x * f.side * 0.15; f.z = p.p.z + r.z * f.side * 0.15; }); }
@@ -504,6 +540,10 @@ class Play {
     if (this.ret) return this.retAI(dt, env);
     const c = this.carrier, uc = this.controlled(), inp = this.input;
     if (this.qb.windup) this.windupStep(this.qb, dt);
+    // p.eyes {x,z}: where each man's head is turned (the AI below sets it every frame: the QB through his reads, zones on the QB, receivers back
+    // for the ball, pursuers on the carrier...; the animation turns the head). Unset = looking where he is going.
+    for (const p of this.players) if (p !== this.qb) p.eyes = null;
+    if (this.pass && !this.thrown) { if (this.userSide === 'O' && uc === this.qb) this.qb.eyes = this.aimAt ? v2(this.aimAt.x, this.aimAt.z) : null; this.lookStep(dt); }
     const tkU = this.chaseOn() ? this.userO : this.userD;
     if (tkU && inp.tackle) this.userTackle(tkU);
     if (tkU && inp.shed) this.userShed(tkU);
@@ -549,7 +589,7 @@ class Play {
     const near = this.nearestFoe(p, 3.2);
     p.crouchT = p.truckT > 0 ? 0.6 : (dm && near && near.dist < 3) ? 0.55 : near && near.dist < 2 ? 0.18 : 0.04;
     locomote(p, des, dt, env, { user: true });
-    if (dm && near && near.dist < 1.7 && this.carrier && near.d === this.carrier && p.cooldown <= 0 && !p.engaged && !p.bondBy && !(p.lungeT > 0) && this.facing(p, this.carrier) > -0.25) this.startLunge(p, this.carrier, false, 'wrap');
+    if (dm && near && near.dist < this.as.autoTk && this.carrier && near.d === this.carrier && p.cooldown <= 0 && !p.engaged && !p.bondBy && !(p.lungeT > 0) && this.facing(p, this.carrier) > -0.25) this.startLunge(p, this.carrier, false, 'wrap');
     if (inp.tackle && dm) this.userTackle(p);
     this.faceMove(p, dt, qbPocket);
   }
@@ -581,7 +621,7 @@ class Play {
       c.jukeDir = v2(-perp.x * s, -perp.z * s); c.jukeT = 0.24; this.add(c, '_jukes'); this.act(c, 'juke', { side: s });
       // the man in front reads the jab (no guessing roll): see jukeRead
       const b = this.nearestFoe(c, 3.6, true);
-      if (b && b.d.upright() && !b.d.engaged && !b.d.bondBy && b.d !== this.userD) this.jukeRead(c, b.d, b.dist);
+      if (b && b.d.upright() && !b.d.engaged && !b.d.bondBy && b.d !== this.userD) this.jukeRead(c, b.d, b.dist, inp === this.input ? this.as.jukeK : 1);      // your juke: how readily he bites depends on the level
     }
     // a spin goes away from the man on him (his arms slide off the runner's back)
     if (inp.spin && c.spinT <= 0) { const n = this.nearestFoe(c, 2.6), r = c.right(); c.spinT = 0.5; c.spinSign = n ? (((n.d.p.x - c.p.x) * r.x + (n.d.p.z - c.p.z) * r.z) > 0 ? 1 : -1) : (inp.x * r.x + inp.z * r.z > 0 ? -1 : 1); this.act(c, 'spin', { dir: c.spinSign }); }
@@ -594,14 +634,14 @@ class Play {
   // squared up in front reads the hips and barely moves. The sell is the runner's (elusiveness, quickness, how close he lets him come);
   // the read is the defender's (tackling, awareness, and how smart this defense is). The bite moves his eyes (what he thinks the runner is
   // doing) and plants him toward the fake for a beat; a big bite up close is a lunge at the fake. Then accel / agility decide the rest.
-  jukeRead(c, d, dist) {
+  jukeRead(c, d, dist, k = 1) {
     const nx = (c.p.x - d.p.x) / (dist || 1), nz = (c.p.z - d.p.z) / (dist || 1), closing = (d.vel.x - c.vel.x) * nx + (d.vel.z - c.vel.z) * nz, dsp = len2(d.vel);
     const square = cl(this.facing(d, c), 0, 1), broke = d.crouch > 0.45 && dsp < 5.5;
     const commit = cl((closing - 2) / 5, 0, 1) * 0.45 + cl((dsp - 3) / 5, 0, 1) * 0.25 + (broke ? 0 : 0.2) + (1 - square) * 0.25;
     const sweet = dist < 1.1 ? 0.35 : dist < 1.6 ? 0.8 : dist < 2.8 ? 1 : cl(1 - (dist - 2.8) / 1, 0, 1);       // too close: he is already on him; too far: time to see it
     const sell = (0.5 + ((c.A.elu * 0.6 + c.A.agi * 0.4) - 65) / 60 + (c.tr.includes('juke') ? 0.15 : 0)) * sweet;
     const read = 0.5 + ((d.A.tak * 0.4 + d.A.awr * 0.6) - 65) / 60 + (d.tr.includes('surehands_t') ? 0.12 : 0) + ((this.iq || 0.85) - 0.85) * 0.6;
-    const bite = cl(sell * (0.35 + commit) - read * 0.45, 0, 1); d.jukeBite = bite;
+    const bite = cl((sell * (0.35 + commit) - read * 0.45) * k, 0, 1); d.jukeBite = bite;
     if (bite <= 0.02) return;
     const fx = -c.jukeDir.x, fz = -c.jukeDir.z, sp = len2(c.vel);
     d.seenV = v2(lp(d.seenV.x, c.vel.x * 0.6 + fx * Math.max(4, sp * 0.6), bite), lp(d.seenV.z, c.vel.z * 0.6 + fz * Math.max(4, sp * 0.6), bite));
@@ -629,42 +669,76 @@ class Play {
       return;
     }
     if (this.qbRun && this.ball.state === 'held' && this.carrier === q) { if (this.liveT < (op.scheme === 'draw' ? 0.7 : 0.3)) { locomote(q, v2(0, -1.5), dt, env); return; } this.runnerAI(q, dt, env); return; }
-    if (this.thrown || this.carrier !== q) { locomote(q, v2(q.vel.x * 0.3, q.vel.z * 0.3), dt, env); return; }
+    if (this.thrown || this.carrier !== q) { locomote(q, v2(q.vel.x * 0.3, q.vel.z * 0.3), dt, env); const B = this.ball; q.eyes = this.air && B.land ? v2(B.p.x, B.p.z) : this.carrier ? v2(this.carrier.p.x, this.carrier.p.z) : null; return; }
     // pocket passer
     if (this.qbStartZ === undefined) this.qbStartZ = q.p.z;
     const setZ = this.qbSetZ = this.qbSetZ || (this.qbStartZ < los - 3.5 ? (los - this.qbStartZ) + (op.deep ? 2.0 : 1.4) : (op.deep ? 7.0 : 6.0));
     const dz = (los - setZ) - q.p.z;
-    if (op.pa && this.liveT < 0.65) { locomote(q, v2(-this.sideX * 1.2, -1.5), dt, env); slewHeading(q, Math.atan2(-this.sideX, -0.4), 7, dt); return; }
-    if (q.windup) { locomote(q, v2(q.vel.x * 0.4, q.vel.z * 0.4), dt, env); slewHeading(q, q.windTarget && q.windTarget.p ? Math.atan2(q.windTarget.p.x - q.p.x, q.windTarget.p.z - q.p.z) : 0, 9, dt); return; }
-    // slide away from pressure
-    let px = 0, pz = 0; for (const d of this.D) { if (d.bondBy || !d.upright()) continue; const dd = Math.hypot(d.p.x - q.p.x, d.p.z - q.p.z); if (dd < 4) { px += (q.p.x - d.p.x) / dd / dd; pz += (q.p.z - d.p.z) / dd / dd; } }
-    let des = Math.abs(dz) > 0.25 && this.liveT < 1.5 ? v2(0, Math.sign(dz) * Math.min(5.5, Math.abs(dz) * 4)) : v2(px * 2.4, pz * 1.2);
-    locomote(q, des, dt, env); slewHeading(q, 0, 6, dt); q.crouchT = 0.12;
+    if (op.pa && this.liveT < 0.65) { locomote(q, v2(-this.sideX * 1.2, -1.5), dt, env); slewHeading(q, Math.atan2(-this.sideX, -0.4), 7, dt);
+      const fk = this.O.find(p => p.role === 'pp' && (p.slot === 'RB' || p.slot === 'FB')); q.eyes = fk ? v2(fk.p.x, fk.p.z) : v2(q.p.x - this.sideX * 2, q.p.z); return; }     // eyes on the fake
+    if (q.windup) { locomote(q, v2(q.vel.x * 0.4, q.vel.z * 0.4), dt, env); slewHeading(q, q.windTarget && q.windTarget.p ? Math.atan2(q.windTarget.p.x - q.p.x, q.windTarget.p.z - q.p.z) : 0, 9, dt); if (q.windTarget && q.windTarget.p) q.eyes = v2(q.windTarget.p.x, q.windTarget.p.z); return; }
+    // the drop, then pocket feel (pocketMove): climb away from the edge, slide away from pressure in his face, otherwise stay set
+    const pm = this.liveT > 0.45 ? this.pocketMove(q) : null;
+    const des = Math.abs(dz) > 0.25 && this.liveT < 1.5 && !(pm && pm.hot) ? v2(0, Math.sign(dz) * Math.min(5.5, Math.abs(dz) * 4)) : pm ? pm.v : v2();
+    // his shoulders follow his eyes through the progression (a partial turn: he can still slide and throw back the other way)
+    const ey = q.eyes; locomote(q, des, dt, env); slewHeading(q, ey ? cl(Math.atan2(ey.x - q.p.x, Math.max(1, ey.z - q.p.z)), -1, 1) * 0.6 : 0, 6, dt); q.crouchT = 0.12;
     if (this.userSide === 'O') return;                           // user throws by tapping receivers
     this.qbRead(q);
   }
+  // pocket feel: a rusher coming around the edge (beside or behind him) -> step up into the pocket; pressure in his face -> slide away from it.
+  // He stays inside the tackle box and never drifts back into the rush. Feel (awareness, and a CPU QB's level against you) decides how soon he moves.
+  pocketMove(q) {
+    const feel = cl((q.A.awr - 45) / 60, 0.2, 1) * cl((this.oiq || 0.85) / 0.85, 0.8, 1.3), R = 3 + 1.4 * Math.min(1, feel);
+    let up = 0, face = 0, side = 0;
+    for (const d of this.D) { if (d.bondBy || !d.upright()) continue; const dx = d.p.x - q.p.x, dz = d.p.z - q.p.z, dd = Math.hypot(dx, dz); if (dd > R || dd < 1e-3) continue;
+      const w = (R - dd) / R;
+      if (dz < 0.7 && Math.abs(dx) > 0.9) up += w;                                         // the edge closing from outside / behind: climb
+      else { face += w; side -= (Math.sign(dx) || (q.p.x > this.ballX ? -1 : 1)) * w; } }     // in his face: slide away from him
+    let vx = cl(side * 3, -2, 2) * feel, vz = Math.min(1.8, up * 3) * feel - Math.min(0.6, face * 0.6);     // (a feel, not an escape: sacks stay near 6-7% of dropbacks)
+    if ((q.p.x - this.ballX) * Math.sign(vx) > 3.6) vx *= 0.2;                                // the tackle box
+    if (vz > 0 && q.p.z > this.losZ - 2) vz = 0; if (vz < 0 && q.p.z < this.losZ - (this.qbSetZ || 6) - 1.2) vz = 0;
+    return { v: v2(vx, vz), hot: up + face > 0.3 };
+  }
+  // where the passer is looking: a CPU QB's eyes, or where you are aiming (your QB faces his aim). Zone defenders with their eyes on him read it.
+  qbLook() { const q = this.qb; if (!this.pass || this.thrown || this.carrier !== q || this.scramble) return null; return this.userSide === 'O' ? this.aimAt || null : q.eyes || null; }
+  lookStep(dt) {     // how long he has been staring at the same spot (smoothed): the longer, the more the underneath defenders sit on it
+    const L = this.qbLook(); if (!L) { this.lookS = null; this.stare = 0; return; }
+    if (!this.lookS) { this.lookS = v2(L.x, L.z); this.stare = 0; return; }
+    const k = Math.min(1, dt / 0.2), far = Math.hypot(L.x - this.lookS.x, L.z - this.lookS.z) > 4; this.lookS.x += (L.x - this.lookS.x) * k; this.lookS.z += (L.z - this.lookS.z) * k;
+    this.stare = far ? Math.max(0, this.stare - dt * 3) : this.stare + dt;
+  }
   // progression: primary reads in order, then check-down; pressure speeds it up; sack-avoidance
   qbRead(q) {
-    const awr = q.A.awr, op = this.op;
+    const awr = q.A.awr, op = this.op, sm = (this.oiq || 0.85) - BASE.iq;     // sm: a CPU QB's edge at the higher levels (when you are on defense)
     // the drop sets the clock: quick game is out in ~1 s, a normal read starts after a full drop, deep shots and play action take longer
     if (this.quickGame === undefined) this.quickGame = !op.pa && !op.deep && this.receivers.every(r => !r.deepR);
-    const t0 = (op.pa ? 1.75 : op.deep ? 1.55 : this.quickGame ? 0.95 : 1.3) + (80 - awr) / 160 - (this.showB ? 0.3 : 0), rt = 0.5 + (85 - awr) / 200;     // (showB: they showed blitz, he hurries it out)
+    const t0 = (op.pa ? 1.75 : op.deep ? 1.55 : this.quickGame ? 0.95 : 1.3) + (80 - awr) / 160 - (this.showB ? 0.3 : 0) - sm * 0.2, rt = (0.5 + (85 - awr) / 200) * (1 - sm * 0.45);     // (showB: they showed blitz, he hurries it out)
+    // his eyes: the deep middle at the top of the drop (reading the safeties), then the read he is on (where that man will be), then the checkdown
+    if (this.liveT < t0 - 0.3) { q.eyes = v2(lp(this.ballX, 0, 0.5), this.losZ + 15); return; }
+    // the read order is set when the reads start (a back who stayed in and then released by then is his checkdown)
+    const mkReads = () => { const rs = this.receivers.slice(), keys = Object.keys(op.routes || {}); rs.sort((a, b) => keys.indexOf(a.slot) - keys.indexOf(b.slot)); const check = rs.filter(r => ['RB', 'FB'].includes(r.slot) || /flat|drag|angle|screen/.test(r.routeName || '')); return { main: rs.filter(r => !check.includes(r)).slice(0, 3), check: check.length ? check : rs.slice(-1) }; };
+    const RD = this.reads || (this.liveT >= t0 ? (this.reads = mkReads()) : mkReads());
+    const idx0 = Math.floor((this.liveT - t0) / rt), main = RD.main, onR = main[Math.max(0, idx0)] || RD.check[0] || main[main.length - 1];
+    if (onR && onR.upright()) { const f = this.predictRoute(onR, 0.35); q.eyes = v2(f.x, f.z); }
     if (this.liveT < t0) return;
-    if (!this.reads) { const rs = this.receivers.slice(), keys = Object.keys(op.routes || {}); rs.sort((a, b) => keys.indexOf(a.slot) - keys.indexOf(b.slot)); const check = rs.filter(r => ['RB', 'FB'].includes(r.slot) || /flat|drag|angle|screen/.test(r.routeName || '')); this.reads = { main: rs.filter(r => !check.includes(r)).slice(0, 3), check: check.length ? check : rs.slice(-1) }; }
-    const pr = this.rushDist(q), pressured = pr < 1.8, idx = Math.floor((this.liveT - t0) / rt), need = -0.45 - awr / 400, wt = cl(0.3 - awr / 650, 0.12, 0.28);
+    const pr = this.rushDist(q), pressured = pr < 1.8, idx = idx0, need = -0.45 - awr / 400, wt = cl(0.3 - awr / 650, 0.12, 0.28);
     if (q.windup || this.D.some(d => d.wrapped)) return;
-    // receivers are thrown to in rhythm: at the top of the last break, not while they are still stemming; vertical routes need time to clear
-    const ready = r => { const n = r.route ? r.route.length : 0; if (r.routeName === 'screen' || r.routeName === 'flat') return true; if (r.deepR && this.liveT < 2.05) return false; if (n <= 1) return this.liveT > (r.deepR ? 2.1 : 1.3); return r.ri >= n - 1; };
-    // a longer ball hangs in the air, so it needs a bigger window; a QB under duress sees less
-    const tryR = (r, th, any) => { if (!r || !r.upright() || (!any && !ready(r))) return false; const o = this.openness(q, r); if (o.d > this.maxThrow(q)) return false; const deepK = Math.max(0, o.d - 15) * 0.2; if (o.open >= th + deepK) { q.windup = wt; q.windTarget = r; q.throwAnim = 0.45; return true; } return false; };
+    // receivers are thrown to in rhythm: at the top of the last break, not while they are still stemming; vertical routes need time to clear.
+    // A QB who sees it early (awareness) lets it go just before the break, to where the man will be coming out of it
+    const antic = cl((awr - 62) / 110 + sm * 0.25, 0, 0.3);
+    const ready = r => { const n = r.route ? r.route.length : 0; if (r.routeName === 'screen' || r.routeName === 'flat') return true; if (r.deepR && this.liveT < 2.05) return false; if (n <= 1) return this.liveT > (r.deepR ? 2.1 : 1.3); if (r.ri >= n - 1) return true;
+      if (r.ri === n - 2 && antic > 0 && !r.deepR) { const w = r.route[n - 2]; return Math.hypot(w.x - r.p.x, w.z - r.p.z) < Math.max(0.5, len2(r.vel)) * antic; } return false; };
+    // a longer ball hangs in the air, so it needs a bigger window; a QB under duress sees less. He reads the window with an error on every look (mis: less
+    // aware, and under pressure, he misjudges more; keep looking and he talks himself into a tight one: the forced ball, the pick). Sharper at the higher levels
+    const tryR = (r, th, any) => { if (!r || !r.upright() || (!any && !ready(r))) return false; const o = this.openness(q, r); if (o.d > this.maxThrow(q)) return false; const deepK = Math.max(0, o.d - 15) * 0.2, mis = cl((96 - awr) / 100, 0.05, 0.3) * (pressured ? 1.4 : 1) * cl(1 - sm * 2, 0.3, 1); if (o.open + this.gauss() * mis >= th + deepK) { q.windup = wt; q.windTarget = r; q.throwAnim = 0.45; return true; } return false; };
     if (op.name && /Screen/.test(op.name)) { const s = this.receivers.find(r => r.routeName === 'screen'); if (s && this.liveT > t0 + 0.25 && tryR(s, 0.6)) return; }
     if (idx < this.reads.main.length && !pressured) { if (tryR(this.reads.main[idx], need)) return; }
     if (pressured || idx >= this.reads.main.length) {
       for (const r of this.reads.check) if (tryR(r, pressured ? -0.4 : -0.6, pressured)) return;
       for (const r of this.reads.main) if (tryR(r, pressured ? 0.2 : -0.3, false)) return;
       if (pressured && q.A.spd > 72 && this.r() < 0.025 * (q.A.spd - 60) / 20) { this.scramble = true; this.emit(`${q.name} takes off`, 'info'); return; }
-      // nothing there: smart QBs throw it away, others hold on and take the sack; nobody forces it into coverage
-      if (this.liveT > 3.3 || pr < 1.2) { if (q.bailT === undefined) q.bailT = this.r() < 0.4 + awr / 250 ? 0 : 9;
+      // nothing there: an aware QB feels the sack coming and throws it away, a raw one holds on and takes it; nobody forces it into coverage
+      if (this.liveT > 3.3 || pr < 1.2 - cl((awr - 60) / 200, 0, 0.18)) { if (q.bailT === undefined) q.bailT = this.r() < cl(0.7 + (awr - 75) / 60 + sm * 0.8, 0.15, 0.97) ? 0 : 9;     // (a calm one keeps looking a beat longer)
         if (q.bailT === 0) { q.windup = wt; q.windTarget = 'away'; q.throwAnim = 0.45; } }
     }
   }
@@ -692,7 +766,7 @@ class Play {
   throwSigma(q, d, pressure, user, mech) {
     const A = q.A, gen = q.tr.includes('general') ? 0.65 : 1, base = 0.22 + d * 0.03 + Math.max(0, d - 16) * 0.035, strain = 1 + Math.max(0, d / (q.range || 55) - 0.78) * 1.6;
     const press = 1 + pressure * cl(1.95 - A.awr / 100, 0.9, 1.6) * gen * 0.8, mk = mech ? mech.k : 1;
-    return base * (q.accK || 0.9) * strain * press * mk * (user ? 0.75 : 1);
+    return base * (q.accK || 0.9) * strain * press * mk * (user ? this.as.throwK : 1);
   }
   // the throw's mechanics at the release: a set platform; on the run, fine in stride toward the target but worse the more it goes across
   // his movement (worst back across his body, with nothing behind it); shoulders not turned to it; a rusher in his face (no step into
@@ -760,7 +834,7 @@ class Play {
     const vis = c.A.awr; let best = this.holeX, bs = -1e9;
     for (const gx of cands) { if (Math.abs(gx) > FIELD.halfW - 1) continue; const px = this.losZ + 0.8; let open = 6;
       for (const d of this.D) { const dd = Math.hypot(d.p.x - gx, d.p.z - px); open = Math.min(open, dd / (d.bondBy ? 2.2 : 1)); }
-      const sc = open - Math.abs(gx - c.p.x) * 0.25 + (Math.abs(gx - this.gapX) < 0.5 ? 1.0 : 0) + this.gauss() * (100 - vis) / 50;
+      const sc = open - Math.abs(gx - c.p.x) * 0.25 + (Math.abs(gx - this.gapX) < 0.5 ? 1.0 : 0) + this.gauss() * (100 - vis) / 50 * BASE.iq / (this.oiq || BASE.iq);
       if (sc > bs) { bs = sc; best = gx; } }
     this.holeX += (best - this.holeX) * 0.35;
   }
@@ -769,7 +843,7 @@ class Play {
     // human vision: he sees what is in front of him (and anyone close), and his read is only as good as his awareness/elusiveness
     const fx0 = len2(c.vel) > 1 ? c.vel.x / len2(c.vel) : 0, fz0 = len2(c.vel) > 1 ? c.vel.z / len2(c.vel) : dirZ;
     const foes = this.foes(c).filter(d => { if (!d.upright() || d.bondBy) return false; const ex = d.p.x - c.p.x, ez = d.p.z - c.p.z, dd = Math.hypot(ex, ez); return dd < 3.2 || (ex * fx0 + ez * fz0) > -0.35 * dd; }), prev = c.aiDir; let best = null, bs = -1e9;
-    const noise = Math.max(0.1, (96 - (c.A.awr + c.A.elu) / 2) / 60);
+    const noise = Math.max(0.1, (96 - (c.A.awr + c.A.elu) / 2) / 60) * (c.unit === this.offUnit ? BASE.iq / (this.oiq || BASE.iq) : 1);     // (a CPU runner against your defense sees it better at the higher levels)
     for (let i = -6; i <= 6; i++) {
       const a = i * 0.24, ux = Math.sin(a), uz = Math.cos(a) * dirZ; let sc = uz * dirZ * 1.6 + (prev ? (ux * prev.x + uz * prev.z) * 0.5 : 0) + this.gauss() * noise;
       for (const tau of [0.35, 0.8]) { const px = c.p.x + ux * c.vmax * tau, pz = c.p.z + uz * c.vmax * tau;
@@ -801,8 +875,10 @@ class Play {
       des = v2(ex * r.vmax, ez * r.vmax);                                                   // otherwise keep running the last leg (that is where the QB leads him)
       if (this.liveT > 3.2 && !r.deepR) { this.findSpace(r, dt, env, Math.max(this.losZ + 3, r.p.z - 4), r.p.z + 4); return; } }     // a go / post / fade / seam keeps running: the QB can still put it out in front of him
     locomote(r, this.aroundCarrier(r, des), dt, env); if (len2(r.vel) > 1.5) slewHeading(r, Math.atan2(r.vel.x, r.vel.z), 9, dt);
+    if (r.ri >= r.route.length - 1 && this.carrier === this.qb) r.eyes = v2(this.qb.p.x, this.qb.p.z);     // out of his last break: head around for the ball
   }
   settleSpot(r, dt, env) {     // sit in the window, slide away from the closest defender
+    r.eyes = v2(this.qb.p.x, this.qb.p.z);
     let px = 0; for (const d of this.D) { const dd = Math.hypot(d.p.x - r.p.x, d.p.z - r.p.z); if (dd < 3.5) px += (r.p.x - d.p.x) / (dd * dd + 0.2); }
     locomote(r, v2(cl(px * 3, -3, 3), 0), dt, env); slewHeading(r, Math.atan2(this.qb.p.x - r.p.x, this.qb.p.z - r.p.z), 6, dt);
   }
@@ -810,7 +886,7 @@ class Play {
     r.fsT = (r.fsT || 0) - dt;
     if (r.fsT <= 0 || !r.fsSpot) { r.fsT = 0.7; let best = null, bs = -1; for (let i = 0; i < 12; i++) { const s = v2(cl(r.p.x + (this.r() - 0.5) * 12, -FIELD.halfW + 1.5, FIELD.halfW - 1.5), lp(z0, z1, this.r())); let m = 99; for (const d of this.D) m = Math.min(m, Math.hypot(d.p.x - s.x, d.p.z - s.z)); if (m > bs) { bs = m; best = s; } } r.fsSpot = best; }
     const dx = r.fsSpot.x - r.p.x, dz = r.fsSpot.z - r.p.z, m = Math.hypot(dx, dz) || 1, sp = Math.min(r.vmax * 0.8, m * 3);
-    locomote(r, v2(dx / m * sp, dz / m * sp), dt, env); slewHeading(r, Math.atan2(this.qb.p.x - r.p.x, this.qb.p.z - r.p.z), 6, dt);
+    locomote(r, v2(dx / m * sp, dz / m * sp), dt, env); slewHeading(r, Math.atan2(this.qb.p.x - r.p.x, this.qb.p.z - r.p.z), 6, dt); r.eyes = v2(this.qb.p.x, this.qb.p.z);
   }
   scrambleDrill(r, dt, env) { this.findSpace(r, dt, env, Math.max(this.losZ + 2, this.qb.p.z + 4), this.qb.p.z + 16); }
   // ---------------- blocking ----------------
@@ -869,6 +945,10 @@ class Play {
     let t = b.passT;
     if (t && ((t.bondBy && t.bondBy !== b) || !t.upright() || t.p.z < q.p.z - 1 || (t.shedCd > 0 && t.lastShedBy === b))) t = null;
     if (!t) { let best = null, bd = 1e9; for (const d of this.D) { if (d.job !== 'rush' || d.bondBy || !d.upright()) continue; const lat = Math.abs(d.p.x - b.p.x); if (lat > (b.ol ? 3.2 : 5)) continue; if (this.O.some(o => o !== b && o.passT === d && !o.bond)) continue; const dd = Math.hypot(d.p.x - b.p.x, d.p.z - b.p.z) + lat * 1.8; if (dd < bd) { bd = dd; best = d; } } t = best; }
+    // passing off a twist: a lineman whose man crosses out of his area while another rusher comes into it takes the new man (the one now
+    // threatening his gap), a beat sooner the more aware he is. A line that just chases its first man gives up the looper.
+    if (t && b.ol && this.liveT > 0.25 + (85 - b.A.awr) / 220) { const hx = b.homeX ?? (b.homeX = b.p.x);
+      if (Math.abs(t.p.x - hx) > 2) { let alt = null, ad = 99; for (const d of this.D) { if (d === t || d.job !== 'rush' || d.bondBy || !d.upright() || Math.abs(d.p.x - hx) > 1.7 || d.p.z > this.losZ + 3) continue; const dd = Math.hypot(d.p.x - b.p.x, d.p.z - b.p.z); if (dd < ad) { ad = dd; alt = d; } } if (alt) t = alt; } }
     b.passT = t;
     if (!t && b.ol && this.liveT > 0.35) { let h = null, hd = 2.8; for (const d of this.D) { if (!d.bondBy || d.bondBy === b || d.helper) continue; const dd = Math.hypot(d.p.x - b.p.x, d.p.z - b.p.z); if (dd < hd) { hd = dd; h = d; } }
       if (h) { h.helper = b; b.help = h; const side = Math.sign(h.p.x - q.p.x) || 1; go(h.p.x - side * 0.55, h.p.z - 0.65, 4); b.crouchT = 0.5; return; } }
@@ -903,8 +983,11 @@ class Play {
       // and an underneath defender near his path comes up to meet him once he is about to cross
       if (this.qbOutT && !crossed && d.job !== 'rush' && (!d.dl || d.job === 'spy') && this.iq > 0) {
         if (d.job === 'spy' && this.t > this.qbOutT + d.react * 0.6 && c.vel.z > 1.2 && c.p.z > this.losZ - 4) return this.pursueAI(d, dt, env, 'attack');
-        if (d.zone && !d.zone.deep && dq < 9 + 4 * this.iq && c.vel.z > 2 && c.p.z > this.losZ - 1.4 && this.t > this.qbOutT + d.react) return this.pursueAI(d, dt, env, 'attack');
-        if (d.job === 'man' && this.scoutK > 0.3 && dq < 8 && c.vel.z > 2 && c.p.z > this.losZ - 1.2 && this.t > this.qbOutT + d.react) return this.pursueAI(d, dt, env, 'attack');     // scouted: a man defender near his path peeks and comes up too
+        // (ex: the higher levels see the scramble coming sooner and come up from further off; 0 at the base level and CPU vs CPU)
+        const ex = Math.max(0, this.iq - BASE.iq), vzK = 2 - 2.2 * ex, zK = 1.4 + 3 * ex;
+        if (d.zone && !d.zone.deep && dq < 9 + 4 * this.iq + 10 * ex && c.vel.z > vzK && c.p.z > this.losZ - zK && this.t > this.qbOutT + d.react) return this.pursueAI(d, dt, env, 'attack');
+        if (d.zone && d.zone.deep && ex > 0.2 && dq < 16 && c.vel.z > vzK + 0.5 && c.p.z > this.losZ - 1 && this.t > this.qbOutT + d.react + 0.25) return this.pursueAI(d, dt, env, 'alley');     // (Legend, All-Pro: the safety comes down for him too)
+        if (d.job === 'man' && (this.scoutK > 0.3 || ex > 0.1) && dq < 8 + 12 * ex && c.vel.z > vzK && c.p.z > this.losZ - 1.2 - 2 * ex && this.t > this.qbOutT + d.react) return this.pursueAI(d, dt, env, 'attack');     // scouted: a man defender near his path peeks and comes up too
       }
       if (this.op.pa && this.liveT < 0.6 && !d.dl && d.job !== 'rush' && (d.posName === 'LB' || d.posName === 'S')) { locomote(d, v2(-this.sideX * 1.5 * (d.A.awr < 70 ? 1 : 0.3), -1.8 * (d.A.awr < 70 ? 1 : 0.3)), dt, env); return; }
       if (d.job === 'rush') return this.rushAI(d, dt, env);
@@ -955,8 +1038,8 @@ class Play {
   }
   flowAI(d, dt, env) {     // read-step with the backfield, stay square, don't overrun
     const rb = this.O.find(p => p.role === 'rb') || this.qb, tx = lp(d.p.x, this.gapX, 0.5), tz = Math.max(this.losZ + 2.5, d.p.z - 1);
-    const dx = tx - d.p.x, dz = tz - d.p.z, m = Math.hypot(dx, dz) || 1, sp = Math.min(d.vmax * 0.55, m * 2.5);
-    locomote(d, v2(dx / m * sp, dz / m * sp), dt, env); d.crouchT = 0.35; slewHeading(d, Math.atan2(rb.p.x - d.p.x, rb.p.z - d.p.z), 6, dt);
+    const dx = tx - d.p.x, dz = tz - d.p.z, m = Math.hypot(dx, dz) || 1, sp = Math.min(d.vmax * (0.55 + 0.35 * Math.max(0, this.iq - BASE.iq)), m * 2.5);     // (the higher levels flow to it faster)
+    locomote(d, v2(dx / m * sp, dz / m * sp), dt, env); d.crouchT = 0.35; slewHeading(d, Math.atan2(rb.p.x - d.p.x, rb.p.z - d.p.z), 6, dt); d.eyes = v2(rb.p.x, rb.p.z);
   }
   rushAI(d, dt, env, runRead) {
     const q = this.carrier && this.carrier.unit === 'O' ? this.carrier : this.qb, dx = q.p.x - d.p.x, dz = q.p.z - d.p.z, dist = Math.hypot(dx, dz) || 1;
@@ -972,8 +1055,10 @@ class Play {
     else if (d.edge && d.contain && d.p.z > q.p.z + 0.6) { tx = q.p.x + side * 1.8; tz = q.p.z + 0.7; }     // contain rush: squeeze the pocket from outside, never rush past his depth (a QB who runs gets out the back door)
     else if (d.edge && d.rushMove === 'speed' && d.p.z > q.p.z + 1.2) { const out = Math.sign(d.p.x - q.p.x) || 1; tx = q.p.x + out * 2.4; tz = q.p.z - 0.4; }
     if (d.gapAim != null && d.p.z > this.losZ - 0.4) { tx = d.gapAim; tz = this.losZ - 1.1; }      // a gap blitz: through his gap first, then to the ball
+    const stn = d.stunt; if (stn && !runRead && this.pass && this.liveT < stn.until && !this.qbOutT && d.p.z > q.p.z + 1) {     // the twist (planStunt)
+      if (stn.k === 'pen') { tx = stn.x; tz = this.losZ - 1.2; } else if (this.liveT < stn.wait) { tx = d.p.x; tz = this.losZ + 0.2; } else { tx = stn.x; tz = this.losZ - 1.5; } }
     const mx = tx - d.p.x, mz = tz - d.p.z, mm = Math.hypot(mx, mz) || 1, sp = runRead ? Math.min(d.vmax, mm * 3 + 1) : d.vmax;
-    locomote(d, v2(mx / mm * sp, mz / mm * sp), dt, env); d.crouchT = this.liveT < 0.6 ? 0.45 : 0.25; slewHeading(d, Math.atan2(dx, dz), 8, dt);
+    locomote(d, v2(mx / mm * sp, mz / mm * sp), dt, env); d.crouchT = this.liveT < 0.6 ? 0.45 : 0.25; slewHeading(d, Math.atan2(dx, dz), 8, dt); d.eyes = v2(q.p.x, q.p.z);
   }
   // after he crosses the line: deep men keep the top on (alley) until they are close, everyone else runs to him on the team pursuit plan
   scrFit(d) { const q = this.qb; return (d.zone && d.zone.deep) || d.job === 'deep' || (d.posName === 'S' && d.p.z - q.p.z > 9) ? 'alley' : 'attack'; }
@@ -981,7 +1066,7 @@ class Play {
   qbCross() { const q = this.qb, tL = cl((this.losZ - q.p.z) / Math.max(2.5, q.vel.z + 1.5), 0, 1.2); return cl(q.p.x + q.vel.x * tL, -FIELD.halfW + 1, FIELD.halfW - 1); }
   // the spy mirrors the QB a few yards off the line, a step inside him, and leads his drift; once the QB is out of the pocket he works to where the QB will hit the line
   spyAI(d, dt, env) { const q = this.qb, iq = Math.min(1, this.iq || 0.85), tx = this.qbOutT ? lp(q.p.x, this.qbCross(), iq) : q.p.x + (q.vel.x * 0.35 - Math.sign(q.p.x - this.ballX) * 0.6) * iq, tz = Math.max(this.losZ + 4 - 0.8 * iq, q.p.z + 6.5), dx = tx - d.p.x, dz = tz - d.p.z, m = Math.hypot(dx, dz) || 1, sp = Math.min(d.vmax, m * 2.5);
-    locomote(d, v2(dx / m * sp, dz / m * sp), dt, env); d.crouchT = 0.3; slewHeading(d, Math.atan2(q.p.x - d.p.x, q.p.z - d.p.z), 6, dt); }
+    locomote(d, v2(dx / m * sp, dz / m * sp), dt, env); d.crouchT = 0.3; slewHeading(d, Math.atan2(q.p.x - d.p.x, q.p.z - d.p.z), 6, dt); d.eyes = v2(q.p.x, q.p.z); }
   coverAI(d, dt, env) {
     if ((d.hfOn || d.hfRec > this.t) && this.jamCover(d, dt, env)) return;     // pressing his man at the line
     const los = this.losZ, k = Math.min(1, dt / (d.react + 0.05));
@@ -996,6 +1081,10 @@ class Play {
       // the cushion is respect for the vertical: a receiver who is not threatening downfield (screen, flat, swing, under the line) gets closed on
       const vert = !this.pass || (this.op.pa && this.liveT < 0.9) || (v.z > 2.2 && depth > -0.5), cush = vert ? cl(d.cush - Math.max(0, depth) * 0.5 - tight * 0.45, 0.7, d.cush) : cl(1.4 - tight * 0.3, 0.8, 1.6);
       tx = r.p.x + v.x * 0.3 + (vert ? inside : 0); tz = vert ? Math.max(r.p.z + cush, r.p.z + v.z * 0.3 + 0.9) : Math.max(r.p.z + cush, Math.min(this.losZ + 0.6, r.p.z + 3)); track = r;
+      // a smarter cover man (the higher levels) reads the stem: coming up on the break he is already leaning into the next leg (undercutting it)
+      const ant = this.pass && r.route && r.ri < r.route.length - 1 ? cl((this.iq - BASE.iq) * 0.9, 0, 0.4) * cl(d.A.mcv / 80, 0.6, 1.15) : 0;
+      if (ant > 0) { const w = r.route[r.ri], nx = r.route[r.ri + 1], wd = Math.hypot(w.x - r.p.x, w.z - r.p.z); if (wd < 3) { const ax = nx.x - w.x, az = nx.z - w.z, am = Math.hypot(ax, az) || 1, k = ant * 2.2 * (1 - wd / 3); tx += ax / am * k; tz += az / am * k; } }
+      d.eyes = v2(r.p.x, r.p.z + 0.5);
     } else if (d.zone) {
       const lx = d.zone.x, lz = d.zone.z, deep = d.zone.deep, rad = deep ? 16 : 10.5 + (d.A.zcv - 60) / 10;
       // deep defenders own a slice of the field (half or third): the deepest route in it that has cleared 7 yards is theirs
@@ -1010,7 +1099,16 @@ class Play {
       // the QB is out of the pocket: underneath defenders stop carrying routes deep (the safeties have them) and shade to his side, eyes on him
       if (!deep && this.qbOutT && this.pass && !this.thrown && this.iq > 0) { const iq = Math.min(1, this.iq); tz = Math.min(tz, lz + 2.5 - 1.5 * iq); tx = lp(tx, this.qbCross(), 0.35 * iq); }
       else if (deep && this.qbOutT && this.pass && !this.thrown && this.iq > 0) tx = lp(tx, this.qbCross(), 0.3 * Math.min(1, this.iq));     // and the deep man on his side stays over the top of him instead of chasing a route away
-    } else { tx = this.qb.p.x; tz = los + 5; }
+      // eyes on the QB: he reads where the passer is looking, and the longer the stare the more he sits on that throw. Underneath he steps
+      // into the throwing lane at his own depth; deep he gets over the top of it. (A smarter defense, the higher levels, reads it sooner and harder.)
+      d.eyes = v2(this.qb.p.x, this.qb.p.z);
+      const L = this.lookS; if (L && this.stare > 0.1 && !this.qbOutT && this.pass && !this.thrown) {
+        const rd = cl((this.iq - BASE.iq) * 1.6, 0, 0.8) * cl(d.A.awr / 82, 0.6, 1.15) * sstep(0.1, 0.6, this.stare), dl = Math.hypot(L.x - lx, L.z - lz), q = this.qb;
+        if (rd > 0 && dl < (deep ? 15 : 10)) {
+          if (deep) { tx = lp(tx, L.x, rd * 0.5); tz = Math.max(tz, lp(tz, L.z + 3, Math.min(1, rd * 1.5))); }
+          else { const ux = L.x - q.p.x, uz = L.z - q.p.z, um = Math.hypot(ux, uz) || 1, s = cl(((d.p.x - q.p.x) * ux + (d.p.z - q.p.z) * uz) / um, 2, um), px = q.p.x + ux / um * s, pz = q.p.z + uz / um * s; tx = lp(tx, px, rd); tz = lp(tz, pz, rd * 0.8); } } }
+    } else { tx = this.qb.p.x; tz = los + 5; d.eyes = v2(this.qb.p.x, this.qb.p.z); }
+    if (d.job === 'deep') d.eyes = v2(this.qb.p.x, this.qb.p.z);
     const ex = tx - d.p.x, ez = tz - d.p.z, em = Math.hypot(ex, ez), sp = Math.min(d.vmax, em * 2.8 + (track ? len2(d.seenV) * 0.95 : 0));
     locomote(d, em > 0.05 ? v2(ex / em * sp, ez / em * sp) : v2(), dt, env); d.crouchT = 0.2;
     const vel = len2(d.vel), away = d.vel.z > 3.5;
@@ -1021,7 +1119,7 @@ class Play {
     if (m > 18 || (d.job === 'rush' && m > 8)) return d.job === 'rush' ? this.pursueAI(d, dt, env, 'attack') : this.coverAI(d, dt, env);
     // drive on the ball flat out, aiming just downfield of the catch point: contest it, or be there to stop the run after it
     const tx2 = L.x - d.p.x, tz2 = L.z + 0.9 - d.p.z, m2 = Math.hypot(tx2, tz2) || 1, sp = m2 > 1.2 ? d.vmax : Math.min(d.vmax, m2 * 3);
-    locomote(d, v2(tx2 / m2 * sp, tz2 / m2 * sp), dt, env); slewHeading(d, Math.atan2(dx, dz), 8, dt); d.crouchT = 0.05;
+    locomote(d, v2(tx2 / m2 * sp, tz2 / m2 * sp), dt, env); slewHeading(d, Math.atan2(dx, dz), 8, dt); d.crouchT = 0.05; d.eyes = v2(this.ball.p.x, this.ball.p.z);
     // at the catch point: get a hand on it (and go up for it if the receiver does)
     // (no roll: he swings when he reads it getting there, a poorly aware man a beat early; the hands reach it or they don't, see airStep)
     if (eta < 0.2 + Math.max(0, 80 - (d.A.awr || 60)) / 300 && m < 1.7 && !d.swatTry && d.upright()) { d.swatTry = true; d.swatT = 0.38; this.act(d, 'swat'); if (this.ball.high && m < 1.3) this.jump(d); }
@@ -1041,7 +1139,7 @@ class Play {
     if (r.deepR && !B.away && (B.land.z - r.p.z) > -2 && Math.abs(B.land.x - r.p.x) < 9 && dl / eta < r.vmax * 1.12 && (!B.target || !B.target.upright() || Math.hypot(B.target.p.x - B.land.x, B.target.p.z - B.land.z) > dl)) return true;
     return false; }
   trackBall(r, dt, env) {
-    const B = this.ball, eta = Math.max(0.04, B.T - B.t), hv = Math.hypot(B.v.x, B.v.z) || 1, ux = B.v.x / hv, uz = B.v.z / hv;
+    const B = this.ball, eta = Math.max(0.04, B.T - B.t), hv = Math.hypot(B.v.x, B.v.z) || 1, ux = B.v.x / hv, uz = B.v.z / hv; r.eyes = v2(B.p.x, B.p.z);
     const ax = B.land.x - ux * 0.45, az = B.land.z - uz * 0.45, dx = ax - r.p.x, dz = az - r.p.z, m = Math.hypot(dx, dz) || 1e-6;
     const sp = m > 4 ? r.vmax : Math.min(r.vmax, m / eta * 1.15 + 0.6);
     locomote(r, v2(dx / m * sp, dz / m * sp), dt, env); r.crouchT = 0.08;
@@ -1071,7 +1169,7 @@ class Play {
       const push = pr ? (d.rushMove === 'bull' ? cl(1.3 + ((d.A.pow + d.A.str) / 2 - (b.A.pbk + b.A.str) / 2) / 30, 0.6, 2.4) : cl(0.8 + (d.A.prs - b.A.pbk) / 50, 0.4, 1.4)) : 2.2; locomote(d, v2(toC.x / m * push, toC.z / m * push), dt, env); d.crouchT = 0.4; slewHeading(d, Math.atan2(d.bondBy.p.x - d.p.x, d.bondBy.p.z - d.p.z), 5, dt); return; }
     if (d.wrapped) { const n = v2(toC.x / dist, toC.z / dist), cs = len2(c.vel); locomote(d, v2(n.x * (cs + 2.5), n.z * (cs + 2.5)), dt, env); d.crouchT = 0.5; slewHeading(d, Math.atan2(n.x, n.z), 6, dt); d.headOffset *= 0.98; return; }
     if (d.lungeT > 0) { this.lungeStep(d, c, dt, env); return; }
-    d.headOffset *= 0.9;
+    d.headOffset *= 0.9; d.eyes = v2(c.p.x, c.p.z);
     if (d.engaged && d.disengageT <= 0 && d.cooldown <= 0) d.engaged = false;
     // perceived carrier velocity: smoothed, so a cut takes a beat to register (better awareness = shorter beat).
     // A jab step only fools the men close enough to touch him: further off, a defender doesn't chase the fake, he keeps his angle
@@ -1195,7 +1293,7 @@ class Play {
     this.ball = Object.assign({ state: 'air', p: { ...hand }, v: V3((L.x - hand.x) / T, vy, (L.z - hand.z) / T), t: 0, T, land: L, target: r, target0: r, rot: V3(0, 0, 0), spin: V3(0, 0, 0), from: v2(q.p.x, q.p.z), fromZ: q.p.z }, o || {});
     this.air = true; this.thrown = true; this.throwT = this.t; this.airT0 = null; this.passer = q; this.carrier = null; this.add(q, 'pa'); if (r) this.add(r, 'tgt');
     for (const p of this.players) { p.eyeT = 0; p.noTouchT = 0; }
-    for (const d of this.D) d.react = cl(0.31 - d.A.awr / 500 - (d.posName === 'S' ? 0.06 : 0) + (this.userSide === 'O' ? this.diff.react : 0), 0.08, 0.45);
+    for (const d of this.D) d.react = cl(0.31 - d.A.awr / 500 - (d.posName === 'S' ? 0.06 : 0) + (this.userSide === 'O' ? this.diff.react : 0) + 0.07 * (d.tired || 0), 0.08, 0.45);
   }
   launchSpot(spot) {
     const q = this.qb, touch = spot.touch == null ? 0.25 : spot.touch, f = this.spotFlight(spot.x, spot.z, touch), hand = f.hand, T = f.T;
@@ -1301,6 +1399,7 @@ class Play {
       if ((p === this.passer && B.t < 0.45) || p.noTouchT > this.t) continue;
       const qx = B.p.x - p.p.x, qz = B.p.z - p.p.z; if (qx * qx + qz * qz > 6.5) continue;
       const g = this.reachGeo(p); let A = p.ol && p.unit === 'O' ? Math.min(g.A, 0.32) : g.A;      // linemen are not eligible: they only get in its way
+      if (p.unit === 'D' && !g.body && this.cx) A += this.cx * 0.1;      // the higher levels, you on offense: his hand gets in from further
       if (p.unit === 'D' && !g.body && !(p.swatT > 0) && !(p.layT > 0)) A = 0.3 + (A - 0.3) * cl(0.35 + 0.65 * cl((p.eyeT || 0) / 0.3, 0, 1) * this.seeBall(p, B), 0, 1);     // a man not looking for it only has his body in the way
       const rx = B.p.x - g.c.x, ry = B.p.y - g.c.y, rz = B.p.z - g.c.z, vx = B.v.x - p.vel.x, vy = B.v.y, vz = B.v.z - p.vel.z, vv = vx * vx + vy * vy + vz * vz || 1e-9, vm = Math.sqrt(vv);
       const tc = -(rx * vx + ry * vy + rz * vz) / vv, ex = rx + vx * tc, ey = ry + vy * tc, ez = rz + vz * tc, dmin = Math.hypot(ex, ey, ez); if (dmin >= A) continue;
@@ -1355,8 +1454,8 @@ class Play {
   // two men get their hands on it together: strength in the air (hands, leap, body), position (who it reaches first, who is higher),
   // each man's own grip on it; a tie knocks it loose
   fightForIt(ho, hd) {
-    const o = ho.p, d = hd.p, B = this.ball, Qo = this.catchQ(ho, 0.08), Qd = this.catchQ(hd, 0.1), see = this.seeBall(d, B, true);
-    const s = (o.jball - d.dball) / 45 + ((o.size || 1) - (d.size || 1)) * 1.5 + ((o.jumpY || 0) - (d.jumpY || 0)) * 0.8 + (hd.te - ho.te) * 6 + (Qo.q - Qd.q) * 0.8 + ((o.A.str || 60) - (d.A.str || 60)) / 120 + this.gauss() * 0.28;
+    const o = ho.p, d = hd.p, B = this.ball, Qo = this.catchQ(ho, 0.08 + this.cx * 0.12), Qd = this.catchQ(hd, 0.1), see = this.seeBall(d, B, true);
+    const s = (o.jball - d.dball) / 45 + ((o.size || 1) - (d.size || 1)) * 1.5 + ((o.jumpY || 0) - (d.jumpY || 0)) * 0.8 + (hd.te - ho.te) * 6 + (Qo.q - Qd.q) * 0.8 + ((o.A.str || 60) - (d.A.str || 60)) / 120 - this.cx * 0.5 + this.gauss() * 0.28;
     this.add(d, 'pd');
     if (s > 0.25 && Qo.q + 0.1 + this.gauss() * 0.07 > 0) { this.act(o, 'catch', { hi: B.p.y > 1.9 * (o.size || 1) }); return this.completeCatch(o, Qo, ho, true); }
     if (s < -0.45 && see > 0.6 && Qd.q + this.gauss() * 0.07 > 0) return this.makeInt(d, hd);
@@ -1773,7 +1872,7 @@ class Play {
         d.shedNeed = ((this.ret ? 1.45 : 1.75) + 2.8 * Math.pow(adv, 3)) * (this.ret ? (this.ret.kind === 'punt' ? 1.0 : 1.2) : 1);     // return blocks are open-field shields: harder to shed in time
         if (!b.ol && this.catchT) d.shedNeed *= 0.5;      // a skill player blocking in space is a stalk, not a drive block: it holds a second or so
       }
-      if (d === this.userD) d.shedNeed *= 0.85;      // user can fight off a block faster by working the stick (and his own Swim / Rip / Bull: userShed)
+      if (d === this.userD) d.shedNeed *= this.as.shedK;      // user can fight off a block faster by working the stick (and his own Swim / Rip / Bull: userShed); how much faster depends on the level
       this.handFight0(b, d, pp);
     }
     this.handFight(b, d, dt);
@@ -2120,7 +2219,7 @@ class Play {
     else if (this.ball.state === 'held' && J && J.arms) { const h0 = J.arms[0].hand, h1 = J.arms[1].hand; this.ball.p = V3((h0.x + h1.x) / 2, (h0.y + h1.y) / 2, (h0.z + h1.z) / 2); this.ball.axis = J.rT; }
   }
 }
-PHYS.Play = Play; PHYS.DIFF = DIFF;
+PHYS.Play = Play; PHYS.DIFF = DIFF; PHYS.assist = assistFor;      // assist(level): what the level shows and gives you (the match's aim ring and tags use it)
 PHYS.onEvent = null;        // (kind, play, info): the browser's sound engine (SND, src/render/30_audio.js) listens; node never sets it, so headless runs stay silent
 // scouting a running QB over a game. The match keeps the state (note after every offensive snap) and passes read() in as dp.scout:
 // each scramble goes on film, older ones fade (8% a snap). Two or three in a short spell and they spy him and rush to contain.

@@ -63,6 +63,11 @@ function cpuCall(tid, side, ctx) {
     // two-minute drill, behind: throw toward the sideline (out of bounds stops the clock), no play action (the match also runs it without a huddle)
     if (type === 'pass' && late && sd < 0 && clock < qlen * 0.25) { const sl = d.filter(p => !p.pa && Object.values(p.routes || {}).some(r => r === 'out' || r === 'corner' || r === 'comeback' || r === 'fade')); if (sl.length && R() < 0.65) d = sl; }
     if (ps === 'adaptive' && ctx.oppTid === L.user) { const t = tend(); const man = (t.man + 1) / (t.man + t.zone + 2); const want = man > 0.6 ? /Slant|Mesh|Cross|Drag|Shallow|Stick/ : man < 0.4 ? /Flood|Smash|Curl|Sail|Levels|Spot|Dagger/ : null; if (want && R() < 0.4) { const d3 = d.filter(p => want.test(p.name)); if (d3.length) d = d3; } }
+    // your defense this game (ctx.dfilm from the match): every coordinator calls the beaters for what you keep showing, the higher levels
+    // (ctx.learn) sooner and more often. A lot of pressure -> the quick game and screens; man -> crossers and rubs; zone -> floods and smash
+    const df = ctx.dfilm; if (df && df.n >= 3) { const lk = (ctx.learn || 1), go = clamp((0.12 + df.n * 0.035) * lk, 0, 0.8), bl = df.blitz / df.n, mn = df.man / df.n;
+      const want = bl > 0.42 ? /Screen|Slant|Quick|Stick|Hitch|Bubble|Mesh|Spot|Draw/ : mn > 0.6 ? /Slant|Mesh|Cross|Drag|Shallow|Stick|Bunch|Rub/ : mn < 0.35 ? /Flood|Smash|Curl|Sail|Levels|Spot|Dagger/ : null;
+      if (want && type === 'pass' && R() < go) { const d4 = d.filter(p => want.test(p.name)); if (d4.length) d = d4; } }
     // weight toward plays that fit the situation
     const opp = L.teams[ctx.oppTid] || T; const sc = ctx.scen || scenKeyFor(down, togo, yl, q, clock, qlen, sd);
     const ranked = d.map(p => ({ p, s: scorePlay(p, sc, opp, T) + R() * 2.5 })).sort((a, b) => b.s - a.s);
@@ -81,7 +86,7 @@ function cpuCall(tid, side, ctx) {
   // in-game film: whatever has been beating them from this formation, every coordinator adjusts to it (most of the time, so he is not predictable either)
   const fl = coachFilm(ctx); if (fl.length) {   // coachFilm: ctx.film, read slower against a user with the Disguise perk (62_coach.js)
     const w = { run: 0, deep: 0, short: 0 }; for (const e of fl) w[e.type === 'run' ? 'run' : e.deep ? 'deep' : 'short'] += e.w;
-    const tot = w.run + w.deep + w.short, top = Object.keys(w).sort((a, b) => w[b] - w[a])[0], share = tot ? w[top] / tot : 0, adj = clamp(0.35 + tot / 60, 0.35, 0.85) * (share > 0.45 ? 1 : 0.6);
+    const tot = w.run + w.deep + w.short, top = Object.keys(w).sort((a, b) => w[b] - w[a])[0], share = tot ? w[top] / tot : 0, adj = Math.min(0.95, clamp(0.35 + tot / 60, 0.35, 0.85) * (share > 0.45 ? 1 : 0.6) * (ctx.learn || 1));     // (learn: the higher levels adjust more often)
     if (R() < adj) {
       const fits = top === 'run' ? (p => (p.form === '4-3' || p.form === '3-4' || p.form === 'Goal Line D') && (p.blitz.length > 0 || ['c1', 'c3', 'c0'].includes(p.cov)))
         : top === 'deep' ? (p => ['c2', 'c4', 'c2t', 'c2m', 'c6'].includes(p.cov) && p.blitz.length <= 1)

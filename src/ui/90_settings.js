@@ -2,8 +2,8 @@
 VIEWS.settings = function () { const S = L.settings;
   return `<div class="panel setlook" style="margin-bottom:12px"><h2>Look</h2>${stylePicker()}<p class="small mute">${esc((UI_STYLES.find(x => x[0] === uiStyle()) || UI_STYLES[0])[2])}. The style is saved on this device and dresses the menus, the title screen and the in-game scoreboard.</p></div>
   <div class="grid g2"><div class="panel"><h2>Game</h2>
-   <label>Difficulty <select onchange="L.diff=this.value;saveGame()">${Object.entries(DIFFS).map(([k, d]) => `<option value="${k}" ${L.diff === k ? 'selected' : ''}>${d.n}</option>`).join('')}</select></label>
-   <p class="small mute">Higher difficulty makes CPU players react faster, tackle surer and cover tighter, and makes your throws less forgiving.</p>
+   <label>Difficulty <select onchange="L.diff=this.value;saveGame();render()">${Object.entries(DIFFS).map(([k, d]) => `<option value="${k}" ${L.diff === k ? 'selected' : ''}>${d.n}</option>`).join('')}</select></label>
+   <p class="small mute">${esc((DIFFS[L.diff] || DIFFS.pro).d || '')} Each level up: CPU players are better and quicker to react, tackle surer, read you sooner and learn your tendencies faster, and you get fewer helps.</p>
    <label>Quarter length <select onchange="L.qlen=+this.value;saveGame()">${[[60, '1 min'], [120, '2 min'], [180, '3 min'], [240, '4 min'], [300, '5 min']].map(([k, n]) => `<option value="${k}" ${L.qlen === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>
    <div class="row" style="margin-top:8px"><label class="small"><input type="checkbox" ${S.haptics !== false ? 'checked' : ''} onchange="L.settings.haptics=this.checked;saveGame()"> Vibration (phones)</label><label class="small"><input type="checkbox" ${S.tags !== false ? 'checked' : ''} onchange="L.settings.tags=this.checked;saveGame()"> Player name tags</label></div>
    <label style="margin-top:8px">Camera <select onchange="L.settings.view=this.value;saveGame()">${[['auto', 'Auto'], ['qb', 'Behind the QB'], ['side', 'Sideline']].map(([k, n]) => `<option value="${k}" ${S.view === k ? 'selected' : ''}>${n}</option>`).join('')}</select></label>

@@ -306,6 +306,8 @@ function callFor(tid, side, offForm) {
   const ctx = Object.assign(ctxFor(tid, side), offForm ? { offForm } : {});
   if (side === 'D' && !isU(tid) && G.film) ctx.film = filmThreats(offForm);
   if (side === 'D' && !isU(tid)) ctx.scout = qbScout();
+  if (side === 'O' && !isU(tid) && G.dfilm) ctx.dfilm = G.dfilm;      // the CPU offense calls against what your defense keeps showing (80_cpu.js)
+  if (!isU(tid) && isU(opp(tid))) ctx.learn = (PHYS.DIFF && PHYS.DIFF[G.diff] && PHYS.DIFF[G.diff].learn) || 1;     // ...sooner at the higher levels
   if (G.yl >= 98 && side === 'O') ctx.yl = 98;
   let id = null, say = null, who = null;
   // the coordinator mixes his top three calls (a play caller who always runs his favourite gets read)
@@ -331,6 +333,7 @@ function startPlay(op, dp, flip, custom) {
   applyConditions(opts, off); G.fouls = []; G.fev = 0; G.flagUp = false; G.pre = preRoll(opts); if (glOk && R3D.flag) R3D.flag(null);
   const uO = isU(off), uD = isU(def);
   if (has('noteCall')) { try { if (uO) LG.noteCall(G.user, op.id, ctxFor(off, 'O')); if (uD) LG.noteCall(G.user, dp.id, ctxFor(def, 'D')); } catch (e) { } }
+  if (uD && dp) { const F = G.dfilm || (G.dfilm = { n: 0, blitz: 0, man: 0 }), f = 0.93; F.n = F.n * f + 1; F.blitz = F.blitz * f + (dp.blitz && dp.blitz.length ? 1 : 0); F.man = F.man * f + (['c0', 'c1', 'c2m'].includes(dp.cov) ? 1 : 0); }     // your defensive calls on film (older ones fade)
   G.cur = { op, dp, off, def, yl0: G.yl, down0: G.down, togo0: G.togo, clock0: G.clock, lists: [opts.off.list, opts.def.list] };
   G.userSide = opts.userSide;
   const pl = new PHYS.Play(opts); G.play = pl; acc = 0;
@@ -1295,10 +1298,13 @@ function slingEnd(release) {
 }
 // draw the aim every frame (the QB keeps moving, so the arc does too)
 let aimOn = false;
+// what your difficulty level shows you (PHYS.assist, src/engine/20_play.js): 'aimHint' = the aim ring turns green when a receiver can get
+// there, 'tags' = OVR on the receiver tags. One place, so the aim and tag code only ask it.
+function assist(k) { const a = typeof PHYS !== 'undefined' && PHYS.assist ? PHYS.assist(G && G.diff) : null; return a ? !!a[k] : true; }
 function aimFrame() {
   const pl = G && G.play, on = !!(pl && sling.mode === 'aim' && ctxKey() === 'qb' && pl.canThrow());
   if (!on) { if (aimOn) { R3D.aim(null); aimOn = false; } G.aimTgt = null; return; }
-  const L = slingSpot(pl), f = pl.spotFlight(L.x, L.z, slingTouch()), r = pl.spotTarget(f.L, f.T); pl.aimAt = f.L; G.aimTgt = r ? r.id : null; R3D.aim({ hand: f.hand, v: f.v, wa: f.wa, T: f.T, L: f.L, hit: !!r, capped: f.capped, sigma: f.sigma, max: f.max, q: pl.qb.p, touch: f.touch }); aimOn = true;
+  const L = slingSpot(pl), f = pl.spotFlight(L.x, L.z, slingTouch()), r = pl.spotTarget(f.L, f.T); pl.aimAt = f.L; G.aimTgt = r ? r.id : null; R3D.aim({ hand: f.hand, v: f.v, wa: f.wa, T: f.T, L: f.L, hit: !!r && assist('aimHint'), capped: f.capped, sigma: f.sigma, max: f.max, q: pl.qb.p, touch: f.touch }); aimOn = true;
 }
 // --- floating stick (drag anywhere) and the fixed stick bottom-left
 const joy = { id: null, cx: 0, cy: 0, x: 0, y: 0 };
@@ -1332,7 +1338,7 @@ function bubbles() {
   const k = ctxKey(), pl = G.play, show = k === 'preO';
   if (!show) { if (bubKey) { el.bub.innerHTML = ''; bubKey = ''; } return; }
   const ro = recvOrder(pl), rs = pl.pass ? pl.O.filter(p => !p.ol && p !== pl.qb).sort((a, b) => b.p.x - a.p.x) : ro, rtOf = r => (pl.op.routes || {})[r.slot] || (r.role === 'route' ? r.routeName : 'block'), sig = k + rs.map(r => r.id + rtOf(r)).join(',');
-  if (sig !== bubKey) { bubKey = sig; const keys = matchMedia('(pointer: fine)').matches; el.bub.innerHTML = rs.map(r => { const i = ro.indexOf(r); return `<div class="rb pre${pl.pass ? ' on hr' : ''}${r.role === 'route' ? '' : ' blk'}" data-r="${r.id}" data-slot="${esc(r.slot)}">${esc((r.rp && r.rp.ln) || r.slot)}${keys && i >= 0 ? `<small>${i + 1}</small>` : ''}${r.rp && r.rp.ovr ? `<em>${r.rp.ovr}</em>` : ''}${pl.pass ? `<u>${esc(HOT_LAB[rtOf(r)] || String(rtOf(r)).toUpperCase())}</u>` : ''}</div>`; }).join(''); }
+  if (sig !== bubKey) { bubKey = sig; const keys = matchMedia('(pointer: fine)').matches; el.bub.innerHTML = rs.map(r => { const i = ro.indexOf(r); return `<div class="rb pre${pl.pass ? ' on hr' : ''}${r.role === 'route' ? '' : ' blk'}" data-r="${r.id}" data-slot="${esc(r.slot)}">${esc((r.rp && r.rp.ln) || r.slot)}${keys && i >= 0 ? `<small>${i + 1}</small>` : ''}${r.rp && r.rp.ovr && assist('tags') ? `<em>${r.rp.ovr}</em>` : ''}${pl.pass ? `<u>${esc(HOT_LAB[rtOf(r)] || String(rtOf(r)).toUpperCase())}</u>` : ''}</div>`; }).join(''); }
   const nodes = el.bub.children, upd = G.time - G.bubT > 0.12; if (upd) G.bubT = G.time;
   const W = el.game.clientWidth || innerWidth, H = el.game.clientHeight || innerHeight;
   // receivers split out wide can be off screen: pin their tag to the edge
