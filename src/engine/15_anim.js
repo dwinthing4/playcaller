@@ -295,7 +295,7 @@ function pickAct(p, g, S) {
   S.psT0 = null;
   // between plays
   if (g.phase === 'dead') {
-    if (p.helping && p.helping.p && Math.hypot(p.helping.p.x - p.p.x, p.helping.p.z - p.p.z) < 1.5) return act(S, 'helpup', S.hpT0 ?? (S.hpT0 = t), false, null);
+    if (p.helping && p.helping.p && Math.hypot(p.helping.p.x - p.p.x, p.helping.p.z - p.p.z) < 1.5 && (S.hpT0 != null || Math.hypot(p.vel.x, p.vel.z) < 2.6)) return act(S, 'helpup', S.hpT0 ?? (S.hpT0 = t), false, null);
     if (p.celebrate || p.celKind) {
       const kind = p.celKind || (g.result && g.result.carrier === p.pid ? ['spike', 'point', 'jump', 'dance', 'flex'][Math.floor(S.seed * 5)] : 'mob');
       return act(S, 'cel_' + kind, S.celT0 ?? (S.celT0 = t), false, null);
