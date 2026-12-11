@@ -481,7 +481,7 @@ function crewRig(o) {
   const root = new THREE.Group(); root.matrixAutoUpdate = false; scene.add(root);
   const bones = M.BONES.map(() => { const b = new THREE.Bone(); b.matrixAutoUpdate = false; root.add(b); return b; });
   const sk = new THREE.Skeleton(bones, bones.map(() => new THREE.Matrix4()));
-  const WH = '#efeee8', BK = '#151518', skin = SKIN[(o.skin | 0) % SKIN.length], striped = o.shirt === 'stripes', shirt = striped ? WH : (o.shirt || WH), pants = o.pants || BK, long = !!o.long;
+  const WH = '#efeee8', BK = '#151518', skin = hexMix(SKIN[(o.skin | 0) % SKIN.length], '#6b4028', 0.08), striped = o.shirt === 'stripes', shirt = striped ? WH : (o.shirt || WH), pants = o.pants || BK, long = !!o.long;
   const SKm = [0.5, 0, 0, 0, 1], KN = [0.84, 1, 0, 0, 0], TW = [0.62, 0, 1, 0, 0], RB = [0.8, 0, 0, 1, 0], arm = long ? shirt : skin, armM = long ? KN : SKm;
   const P = [shirt, o.collar || BK, pants, pants, pants, skin, skin, BK, '#2a2b30', BK, BK, pants, pants, pants, BK, arm, arm, arm, long ? BK : skin, arm, arm, arm, long ? BK : skin, arm, arm, arm, arm, skin, skin, BK, shirt, shirt];
   const rows = [KN, RB, TW, TW, TW, SKm, SKm, [0.5, 0, 0.22, 0, 0], [0.7, 0, 0, 0, 0], [0.5, 0, 0.22, 0, 0], [0.45, 0, 0, 0, 0], TW, TW, TW, RB, armM, armM, armM, long ? RB : SKm, armM, armM, armM, long ? RB : SKm, armM, armM, armM, armM, SKm, SKm, [0.45, 0, 0, 0, 0], KN, KN];

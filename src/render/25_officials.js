@@ -42,7 +42,7 @@ function place(o, x, z, h) {
 function crewPrepare(home) {
   crewClear(); if (!M.crewRig || !M.scene()) return;
   const r = VENUE.rngOf ? VENUE.rngOf((home && home.id || 1) * 7919 + 17) : Math.random, at = M.venue() && M.venue().at, cold = at && at.temp != null && at.temp < 52;
-  const look = i => ({ skin: (r() * 12) | 0, hair: ['#16110e', '#2d1d13', '#4e3220', '#5a5a5a'][(r() * 4) | 0], grey: r() < 0.55 ? 0.3 + r() * 0.65 : 0, beard: r() < 0.22 ? 1 + ((r() * 3) | 0) : 0, ht: 70 + r() * 5, wt: 185 + r() * 45, seed: i * 31 + 7, long: cold });
+  const look = i => ({ skin: [1, 2, 3, 4, 5, 6, 7, 8, 9, 11][(r() * 10) | 0], hair: ['#16110e', '#2d1d13', '#4e3220', '#5a5a5a'][(r() * 4) | 0], grey: r() < 0.55 ? 0.3 + r() * 0.65 : 0, beard: r() < 0.22 ? 1 + ((r() * 3) | 0) : 0, ht: 70 + r() * 5, wt: 185 + r() * 45, seed: i * 31 + 7, long: cold });
   crew = ROLES.map((role, i) => person(role, i, Object.assign(look(i), { num: 1 + ((r() * 130) | 0), shirt: 'stripes', cap: role === 'R' ? CAP.R : CAP.crew, piping: role === 'R' ? '#151518' : '#f3f2ec', flag: !(R3D.phone || M.coarse()) })));     // the flag tucked in the belt: PC only (a few pixels on a phone, and one more draw per man)
   // the chain crew: two rod men and the box man in orange bibs (people on a PC; the rods and the box alone on a phone)
   chain = buildChain();
