@@ -1755,18 +1755,57 @@ class Play {
   noteSackAllowed(sacker) { if (!sacker) return; const b = sacker.lastShedBy || this.O.filter(o => o.ol || o.role === 'pp').sort((a, b2) => Math.hypot(a.p.x - sacker.p.x, a.p.z - sacker.p.z) - Math.hypot(b2.p.x - sacker.p.x, b2.p.z - sacker.p.z))[0]; if (b) this.note(b, false, 'Allowed a sack'); }
   deadAI(dt, env) {
     const star = this.result && (this.result.type === 'td' || this.result.type === 'deftd') ? this.players.find(p => p.celebrate && p.pid === this.result.carrier) : null;
+    this.deadLife();
     for (const p of this.players) {
+      p.riseK = 1.6;                                          // between plays a man gets up quicker than he would to get back into a live play
       if (p.celebrate && p.upright()) { locomote(p, v2(0, 0), dt, env); continue; }
+      if (p.helping && p.upright() && !p.wrapped) {           // walk over to the man on the turf and give him a hand
+        const q = p.helping, dx = q.p.x - p.p.x, dz = q.p.z - p.p.z, m = Math.hypot(dx, dz) || 1;
+        if (q.bal === 'up') { p.helping = null; q.helpedBy = null; }
+        else { const sp = m > 0.95 ? Math.min(2.4, (m - 0.85) * 3) : 0; locomote(p, v2(dx / m * sp, dz / m * sp), dt, env); slewHeading(p, Math.atan2(dx, dz), 5, dt); if (m < 1.15 && q.bal === 'down') q.riseDelay = Math.max(0.01, Math.min(q.riseDelay || 1.1, q.downT || 0)); continue; }
+      }
       // teammates near the scorer run in to celebrate with him
       if (star && p.unit === star.unit && p.upright() && !p.wrapped && this.deadT > 0.4) { const dx = star.p.x - p.p.x, dz = star.p.z - p.p.z, m = Math.hypot(dx, dz) || 1;
         if (m < 20) { if (m < 1.7) { p.celebrate = true; locomote(p, v2(), dt, env); } else { const sp = Math.min(6, m * 1.5); locomote(p, v2(dx / m * sp, dz / m * sp), dt, env); slewHeading(p, Math.atan2(dx, dz), 6, dt); } continue; } }
       if (p.wrapped || p.bal !== 'up') { locomote(p, v2(), dt, env); continue; }
-      const sp = len2(p.vel); locomote(p, v2(p.vel.x * Math.max(0, 1 - dt * 2.5), p.vel.z * Math.max(0, 1 - dt * 2.5)), dt, env); if (sp < 0.5 && this.carrier) slewHeading(p, Math.atan2(this.carrier.p.x - p.p.x, this.carrier.p.z - p.p.z), 3, dt);
+      const sp = len2(p.vel);
+      // once he has pulled up, a few walking steps back toward his side of the ball (the tired ones stay put, hands on knees)
+      if (p.deadKind === 'walk' && this.deadT > 0.7 && sp < 1.8) { const w = p.walkTo, dx = w.x - p.p.x, dz = w.z - p.p.z, m = Math.hypot(dx, dz) || 1, v = m > 0.6 ? 1.35 : 0;
+        locomote(p, v2(dx / m * v, dz / m * v), dt, env); if (v) slewHeading(p, Math.atan2(dx, dz), 3.5, dt); continue; }
+      locomote(p, v2(p.vel.x * Math.max(0, 1 - dt * 2.5), p.vel.z * Math.max(0, 1 - dt * 2.5)), dt, env); if (sp < 0.5 && this.carrier) slewHeading(p, Math.atan2(this.carrier.p.x - p.p.x, this.carrier.p.z - p.p.z), 3, dt);
     }
     if (this.deadT > 0.8) for (const p of this.players) { p.wrapped = false; p.engaged = false; p.bond = null; p.bondBy = null; }
   }
+  // after the whistle (cosmetic, it never changes the result): who helps whom up, who walks back, who is gassed (hands on knees,
+  // see 15_anim.js), and who celebrates a big play (a first-down point, a sack flex, the pick). Deterministic per player, no RNG.
+  deadLife() {
+    const AN = PHYS._.ANIM, seed = p => (AN ? AN.stateOf(p).seed : 0.5), res = this.result;
+    if (!this._life) {
+      this._life = true; const spot = res && res.spotZ != null ? res.spotZ : this.losZ, bx = this.carrier ? this.carrier.p.x : this.ballX;
+      for (const p of this.players) {
+        const s = seed(p); p.helping = null; p.helpedBy = null;
+        p.deadKind = (p.fat ?? 1) < 0.8 + (p.ol || p.dl ? 0.06 : 0) && s < 0.8 ? 'tired' : s < 0.55 ? 'walk' : 'stand';
+        const back = p.unit === 'O' ? -1 : 1, d = 2 + s * 4; p.walkTo = v2(p.p.x + (bx - p.p.x) * 0.25, p.p.z + ((spot + back * 6) - p.p.z) * 0.3 + back * d * 0.2);
+      }
+      if (res && !res.td) { const c = this.carrier;
+        if (res.sack && res.tacklers && res.tacklers.length) { const s = this.players.find(p => p.pid === res.tacklers[0]); if (s) s.celKind = 'flex'; }
+        else if (res.turnover === 'int' && c) c.celKind = 'point';
+        else if (c && c.unit === 'O' && (res.yards || 0) >= 12 && res.type !== 'oob') c.celKind = 'first';
+        else if (res.type === 'tackle' && res.tacklers && res.tacklers.length && (res.yards || 0) <= 0 && !res.sack) { const s = this.players.find(p => p.pid === res.tacklers[0]); if (s && seed(s) < 0.5) s.celKind = 'flex'; } }
+      for (const p of this.players) if (p.celKind) p.riseDelay = 0.3;      // the man with something to celebrate bounces up
+    }
+    // a teammate close by lends a hand to a man on the turf (one helper each, not every time)
+    if (this.deadT > 0.15 && this.deadT < 1.2) for (const q of this.players) {
+      if (q.bal !== 'down' || q.helpedBy || seed(q) > 0.6 || (q.isCarrier && this.wrapCount)) continue;
+      let best = null, bd = 4.5;
+      for (const p of this.players) { if (p === q || p.unit !== q.unit || !p.upright() || p.helping || p.celebrate || p.celKind || p.wrapped) continue; const d = Math.hypot(p.p.x - q.p.x, p.p.z - q.p.z); if (d < bd) { bd = d; best = p; } }
+      if (best) { best.helping = q; q.helpedBy = best; best.deadKind = 'help'; }
+    }
+  }
   updatePoses() {
     const B = this.ball, ballLook = B && B.state === 'air' && B.land ? B.p : null;     // eyes on the ball for anyone playing it
+    // the animation layer first (clips, crossfades, the gaze: src/engine/15_anim.js); it only reads the play
+    const AN = PHYS._.ANIM; if (AN && !AN.off) { const dt = this._anT == null ? 0 : this.t - this._anT; this._anT = this.t; for (const p of this.players) AN.update(p, this, dt); }
     for (const p of this.players) this.poses[p.id] = poseBody(p, ballLook && Math.hypot(p.p.x - B.land.x, p.p.z - B.land.z) < 14 && p !== this.qb && !p.ol ? ballLook : p.unit === 'D' && this.carrier ? this.carrier.p : null);
     for (const p of this.players) poseArms(p, this.poses[p.id], this);
     const c = this.carrier, J = c && this.poses[c.id];

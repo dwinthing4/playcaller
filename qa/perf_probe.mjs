@@ -11,7 +11,7 @@ page.on('pageerror', e => errs.push(e.message)); page.on('console', m => { if (m
 await page.goto('file:///' + path.join(root, 'dist', 'playcaller.html').replace(/\\/g, '/')); await page.waitForTimeout(400);
 const gpu = await page.evaluate(() => { const c = document.createElement('canvas').getContext('webgl'); const e = c && c.getExtension('WEBGL_debug_renderer_info'); return e ? c.getParameter(e.UNMASKED_RENDERER_WEBGL) : 'n/a'; });
 console.log('GPU:', gpu);
-await page.evaluate(() => { NG.slot = 2; NG.qlen = 120; createLeague(); pickTeam(L.teams[3].id); startUserGame('watch'); });
+await page.evaluate((off) => { NG.slot = 2; NG.qlen = 120; createLeague(); pickTeam(L.teams[3].id); startUserGame('watch'); if (off && PHYS.ANIM) PHYS.ANIM.off = true; const P = PHYS.Play.prototype, f0 = P.updatePoses; window._poseMs = 0; window._poseN = 0; P.updatePoses = function () { const t = performance.now(); const r = f0.apply(this, arguments); window._poseMs += performance.now() - t; window._poseN++; return r; }; }, !!process.env.ANIM_OFF);   // ANIM_OFF=1: the bare procedural pose (animation layer cost)
 for (let i = 0; i < 120; i++) { const s = await page.evaluate(() => MATCH._G && MATCH._G.stage); if (s && s !== 'load') break; await page.waitForTimeout(250); }
 const samples = [];
 for (let k = 0; k < 6; k++) {
@@ -19,6 +19,7 @@ for (let k = 0; k < 6; k++) {
   const r = await page.evaluate(() => new Promise(res => { let n = 0, worst = 0, prev = performance.now(); const t0 = prev; const f = () => { const now = performance.now(); worst = Math.max(worst, now - prev); prev = now; n++; if (now - t0 < 1500) requestAnimationFrame(f); else res({ fps: n / ((now - t0) / 1000), worst, st: R3D.stats() }); }; requestAnimationFrame(f); }));
   samples.push(r); console.log(`fps ${r.fps.toFixed(1)}  worst frame ${r.worst.toFixed(0)} ms  draw calls ${r.st.calls}  tris ${r.st.tris}  rigs ${r.st.rigs}`);
 }
+const pm = await page.evaluate(() => [window._poseMs, window._poseN]); console.log(`updatePoses ${(pm[0] / Math.max(1, pm[1])).toFixed(2)} ms per frame (${pm[1]} frames)${process.env.ANIM_OFF ? "  [ANIM off]" : ""}`);
 await page.screenshot({ path: path.join(root, 'qa', 'shots', 'match', 'perf_watch.png') });
 await browser.close();
 console.log(errs.length ? 'errors: ' + errs.join(' | ') : 'no errors');
