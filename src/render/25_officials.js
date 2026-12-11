@@ -189,6 +189,7 @@ function onDead(play) {
   const x = cl(c && c.p ? c.p.x : B.p ? B.p.x : play.ballX || 0, -hw + 0.3, hw - 0.3), z = res.spotZ != null ? res.spotZ : c && c.p ? c.p.z : play.losZ;
   const bx = B.p ? B.p.x : x, bz = B.p ? B.p.z : z, td = res.td || res.type === 'td' || res.type === 'deftd', inc = res.type === 'inc', to = res.turnover || res.type === 'fumbleLost';
   D = { t0: T, x, z, res, spotter: null, wing: null, done: false };
+  if (td) roar(1, 5.5); else if (to) roar(0.85, 4); else if ((res.yards || 0) >= 20) roar(0.7, 3.5); else if (res.sack) roar(0.45, 2.5);
   const by = (list, px, pz) => list.slice().sort((a, b) => Math.hypot(a.p.p.x - px, a.p.p.z - pz) - Math.hypot(b.p.p.x - px, b.p.p.z - pz));
   const R = crew.find(o => o.role === 'R'), wing = crew.find(o => o.role === (x >= 0 ? 'DJ' : 'LJ')); D.wing = wing;
   D.spotter = by(crew.filter(o => o.role === 'U' || o.role === 'BJ' || o.role === 'SJ' || o.role === 'FJ'), x, z)[0];
@@ -228,7 +229,7 @@ function kickWatch(play) {
   if (B.state === 'air' && K.t0 == null) K.t0 = T;
   if (K.t0 == null) return;
   const endL = FIELD.goalZ + 10 * YD;
-  if (B.p.z >= endL - 0.3 || (T - K.t0 > 0.5 && B.p.y < 0.5)) { K.done = true; const good = !!play.kickGood;
+  if (B.p.z >= endL - 0.3 || (T - K.t0 > 0.5 && B.p.y < 0.5)) { K.done = true; const good = !!play.kickGood; if (good) roar(0.8, 4);
     for (const o of crew) if (o.role === 'BJ' || o.role === 'FJ') o.queue.push({ k: good ? 'td' : 'inc', t0: T + 0.15, dur: 2.4 }); }
 }
 
@@ -269,10 +270,23 @@ function armsFor(o, J) {
 }
 
 // ---------------- every frame ----------------
+// ---------------- the crowd: how loud it is, from the play (CROWDU: the stands bob, the team areas jump) ----------------
+const HY = { ex: 0, hold: 0, until: 0 };
+function hype(play, dt) {
+  const U = M.CROWDU.value; U.x += dt; let tgt = 0;
+  if (play && !R3D.noDirt && play.players) {
+    const B = play.ball || {}, c = play.carrier, los = play.losZ;
+    if (play.phase === 'live' && c && c.p && B.state === 'held' && c !== play.qb) { const gain = (c.unit === 'O' ? 1 : -1) * (c.p.z - los); if (gain > 10) tgt = Math.min(0.85, 0.3 + (gain - 10) / 30); }
+    else if (play.phase === 'live' && B.state === 'air' && B.land && B.land.z - los > 20) tgt = 0.3;
+  }
+  if (T < HY.until) tgt = Math.max(tgt, HY.hold);
+  HY.ex += (tgt - HY.ex) * Math.min(1, dt * (tgt > HY.ex ? 3 : 0.5)); U.y = HY.ex < 0.012 ? 0 : HY.ex;
+}
+const roar = (lvl, s) => { if (lvl > HY.hold || T > HY.until) { HY.hold = lvl; HY.until = T + s; } };
 function crewStep(play, dt, opts) {
   if (!ready || !crew.length) return;
   const g = G0(); if (g && g.paused) dt = 0;
-  T += dt;
+  T += dt; hype(play, dt);
   const off = !play || R3D.noDirt || !play.players || (play.players.length === 0 && !play.ball);      // replays, the menu flyover: no crew
   // (a replay freezes the crew where they are; they carry on from there when it ends)
   if (off) { for (const o of crew.concat(chainMen)) vis(o, false); if (chain) chain.g.visible = false; return; }
@@ -301,7 +315,7 @@ function crewStep(play, dt, opts) {
     if (o.role === 'chain' && !o.vis && !(chain && chain.g.visible)) continue;
     sph.center.set(o.p.p.x, 1, o.p.p.z); const on = frus.intersectsSphere(sph) && (o.role !== 'chain' || (chain && chain.g.visible && (o.i < 12 ? chain.rear.visible : true)));
     vis(o, on); if (!on) continue;
-    const J = PX.poseBody(o.p, o.eyes); armsFor(o, J); o.J = J; M.updateSkin(o.rig, J);
+    const J = PX.poseBody(o.p, o.eyes); armsFor(o, J); o.J = J; M.updateSkin(o.rig, J); M.blobBody(o.p, J);
     if (o.rig.tuck) o.rig.tuck.visible = !o.flagOut && cam.position.distanceToSquared(sph.center) < 1200;
   }
 }
@@ -360,5 +374,5 @@ function penStep() {
 // a penalty called while no play is on the field yet is held for the next one
 function signalApi(kind, o) { if (!lastPlay) { pend.push({ kind, o }); return; } signal(kind, o); }
 Object.assign(M, { crewPrepare, crewClear, crewStep, crewFlag });
-Object.assign(R3D, { signal: signalApi, crew: () => crew.map(o => ({ role: o.role, x: +o.p.p.x.toFixed(2), z: +o.p.p.z.toFixed(2), vis: o.vis, act: o.act ? o.act.k : null, pen: !!o.pen, q: o.queue.length, flag: o.flagOut })) });
+Object.assign(R3D, { signal: signalApi, cheer: (lvl, s) => roar(lvl, s || 4),crew: () => crew.map(o => ({ role: o.role, x: +o.p.p.x.toFixed(2), z: +o.p.p.z.toFixed(2), vis: o.vis, act: o.act ? o.act.k : null, pen: !!o.pen, q: o.queue.length, flag: o.flagOut })) });
 })();

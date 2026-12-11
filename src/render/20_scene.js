@@ -32,6 +32,8 @@ function res() { return coarse ? { body: 0.019, head: 0.0085, helm: 0.0095 } : {
 const UK_N = { body: 36, helm: 5, head: 1, gear: 1 };
 // ground stains and wet kit, shared by every body material (set per venue and weather in applyGround): [0] mud tint, w grass share; [1] grass tint, w wet; [2] mud add, w opacity
 const SOIL = { value: [new THREE.Vector4(0.42, 0.3, 0.19, 1), new THREE.Vector4(0.3, 0.42, 0.16, 0), new THREE.Vector4(0.07, 0.05, 0.03, 0.7)] };
+// the crowd: x = time, y = how loud it is (0 quiet .. 1 on its feet); the stands bob and the team areas jump (25_officials.js drives it from the play)
+const CROWDU = { value: new THREE.Vector2(0, 0) };
 const GLSL_FN = `
 float pcLine(float d, float w) { float fw = fwidth(d) + 1e-6; return clamp((w - abs(d)) / fw + 0.5, 0.0, 1.0) * clamp(2.0 * w / fw, 0.0, 1.0); }
 vec3 pcBand(vec3 base, float d, vec3 w, vec4 c1, vec4 c2, vec4 c3, float m) {
@@ -513,7 +515,7 @@ function crewRig(o) {
 // the full-width distance, so a desktop game after a phone game never has a wall inside the field.
 const FW = { sides: [], ends: [], bands: [], props: [], sprops: [], half0: 26.667 * YD };
 const XS = FW.half0 + 13, ZA = -10 * YD - 10, ZB = 110 * YD + 10, CZ = 50 * YD, WHITE3 = [1, 1, 1];   // stand fronts: sides at ±XS, ends at ZA / ZB
-let fieldU = null, apronU = null, flatU = null, apronMat = null, borderMat = null, bandMat2 = null, pylMat = null, skyMesh = null, skyU = null, fillL = null, envRT = null, VEN = null, wxo = null, board = null, boardT = 0;
+let fieldU = null, apronU = null, flatU = null, apronMat = null, borderMat = null, bandMat2 = null, pylMat = null, skyMesh = null, skyU = null, fillL = null, towerL = null, envRT = null, VEN = null, wxo = null, board = null, boardT = 0;
 const sunDir = new THREE.Vector3(-0.35, 0.86, -0.36).normalize();
 function applyWidth() {
   const k = FIELD.halfW / FW.half0, bw = 1.83; if (fieldMesh) fieldMesh.scale.x = k;
@@ -730,15 +732,18 @@ function grassDetail() {
 }
 // the ground shader (field, apron, borders): blade grain, broad patchiness, rubber infill on turf; on the field also the mowing pattern,
 // whose stripes are lighter or darker by which way the grass was mowed relative to the camera (a real field changes as you move round it)
-const GROUND_PARS = 'uniform sampler2D tDetail;\nuniform vec4 uMow;\nuniform float uK;\nfloat sqw( float t ) { return clamp( sin( 3.14159265 * t ) * 9.0, -1.0, 1.0 ); }\n';
+const WET = { value: 0 };      // standing water on the grass (rain): puddles that go glossy and dark
+const GROUND_PARS = 'uniform sampler2D tDetail;\nuniform vec4 uMow;\nuniform float uK;\nuniform float uWet;\nfloat sqw( float t ) { return clamp( sin( 3.14159265 * t ) * 9.0, -1.0, 1.0 ); }\n';
 function groundShader(m, U, rx, ry, kind) {
   const field = kind === 'field';
-  m.onBeforeCompile = sh => { Object.assign(sh.uniforms, U);
-    sh.fragmentShader = GROUND_PARS + sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+  m.onBeforeCompile = sh => { Object.assign(sh.uniforms, U, { uWet: WET });
+    sh.fragmentShader = GROUND_PARS + sh.fragmentShader.replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\n\troughnessFactor = mix( roughnessFactor, 0.3, pcPw );').replace('#include <map_fragment>', `#include <map_fragment>
+float pcPw = 0.0;
 #ifdef USE_MAP
 { vec2 dUv = vUv * vec2( ${rx.toFixed(2)} * uK, ${ry.toFixed(2)} );
   float gb = texture2D( tDetail, dUv ).r, gp = texture2D( tDetail, dUv * 0.13 + 0.31 ).g, gq = texture2D( tDetail, dUv * 0.037 + 0.57 ).g, pel = texture2D( tDetail, dUv * 2.3 ).b;
   diffuseColor.rgb *= mix( 0.8 + 0.36 * gb, 0.93 + 0.13 * gb, uMow.w ) * ( 0.88 + 0.24 * gp ) * ( 0.92 + 0.16 * gq ) * mix( 1.0, 0.62 + 0.38 * pel, uMow.w );
+  pcPw = uWet * smoothstep( 0.55, 0.78, gq * 0.65 + gp * 0.35 ) * ( 0.7 + 0.3 * gb ); diffuseColor.rgb *= 1.0 - 0.3 * pcPw;
   ${field ? `vec2 fy = vec2( ( vUv.x - 0.5 ) * 53.333 * uK, 110.0 - 120.0 * vUv.y ); float m = 0.0;
   if ( uMow.x > 0.5 ) { if ( uMow.x < 1.5 ) m = sqw( fy.y / 5.0 ); else if ( uMow.x < 2.5 ) m = sqw( fy.y / 10.0 ); else if ( uMow.x < 3.5 ) m = sqw( fy.y / 5.0 ) * sqw( fy.x / 5.3333 ); else if ( uMow.x < 4.5 ) m = sqw( ( fy.x + fy.y ) / 7.07 ) * sqw( ( fy.x - fy.y ) / 7.07 ); else m = sqw( fy.x / 4.4444 ); }
   vec2 vd = normalize( fy * 0.9144 - cameraPosition.xz + vec2( 0.001 ) );
@@ -746,7 +751,7 @@ function groundShader(m, U, rx, ry, kind) {
   diffuseColor.rgb *= mix( 1.0, 0.1 + 0.9 * exp( -dd / 26.0 ), uMow.y );` : ''}
 }
 #endif`); };
-  m.customProgramCacheKey = () => 'ground3|' + rx + '|' + ry + '|' + kind;
+  m.customProgramCacheKey = () => 'ground4|' + rx + '|' + ry + '|' + kind;
 }
 // ---------------- sky, clouds, environment light ----------------
 function makeSky() {
@@ -1031,6 +1036,18 @@ function paintBoard(force) {
 // Cutaway: when the camera has backed out beyond the stand fronts (low behind its own goal line, or the sideline view zoomed out), the
 // stand between it and the field would fill the screen. Stadium materials drop every fragment nearer the camera than it is outside.
 const CUT = { value: 0 };
+// the people in the stands stand and bob on a big play: each seat of the crowd tile (32 seats x 16 rows) is lifted on its own rhythm
+function crowdBob(m) {
+  const prev = m.onBeforeCompile, key = m.customProgramCacheKey();
+  m.onBeforeCompile = sh => { prev(sh); sh.uniforms.uCrowd = CROWDU;
+    sh.fragmentShader = 'uniform vec2 uCrowd;\n' + sh.fragmentShader.replace('#include <map_fragment>', `#ifdef USE_MAP
+	vec2 cUv = vUv;
+	if ( uCrowd.y > 0.01 ) { vec2 cc = floor( cUv * vec2( 32.0, 16.0 ) ); float ch = fract( sin( dot( cc, vec2( 12.9898, 78.233 ) ) ) * 43758.5453 );
+		cUv.y -= uCrowd.y * step( 0.22, ch ) * max( 0.0, sin( uCrowd.x * ( 8.0 + 6.0 * ch ) + ch * 40.0 ) ) * 0.017; }
+	vec4 texelColor = texture2D( map, cUv ); texelColor = mapTexelToLinear( texelColor ); diffuseColor *= texelColor;
+#endif`); };
+  m.customProgramCacheKey = () => key + '|bob';
+}
 function cutaway(m) {
   m.onBeforeCompile = sh => { sh.uniforms.uCut = CUT;
     sh.vertexShader = 'varying float vCutD;\n' + sh.vertexShader.replace('#include <project_vertex>', '#include <project_vertex>\n\tvCutD = -mvPosition.z;');
@@ -1137,8 +1154,8 @@ function buildStadium(home, away) {
   const seatT = crowdTex(v, home, away, seatOpt, v.seed + 11), seatT2 = crowdTex(v, home, away, Object.assign({}, seatOpt, { dens: seatOpt.dens - 0.05 }), v.seed + 12);
   const add = (b, m, name, sh) => { if (name !== 'trees' && name !== 'posts') cutaway(m); const ms = b.mesh(m, name); if (ms) { ms.receiveShadow = !!sh; grp.add(ms); } return ms; };
   add(B.st, new THREE.MeshStandardMaterial({ map: concT, vertexColors: true, roughness: 0.92, side: THREE.DoubleSide }), 'structure');
-  add(B.seat, new THREE.MeshStandardMaterial({ map: seatT, vertexColors: true, roughness: 1, side: THREE.DoubleSide }), 'crowd');
-  add(B.seat2, new THREE.MeshStandardMaterial({ map: seatT2, vertexColors: true, roughness: 1, side: THREE.DoubleSide }), 'crowd2');
+  { const m1 = new THREE.MeshStandardMaterial({ map: seatT, vertexColors: true, roughness: 1, side: THREE.DoubleSide }), m2 = new THREE.MeshStandardMaterial({ map: seatT2, vertexColors: true, roughness: 1, side: THREE.DoubleSide });
+    add(B.seat, m1, 'crowd'); add(B.seat2, m2, 'crowd2'); crowdBob(m1); crowdBob(m2); }
   add(B.rib, new THREE.MeshBasicMaterial({ map: ribbonTex(home, v, r), side: THREE.DoubleSide, toneMapped: false, color: new THREE.Color(1, 1, 1).multiplyScalar(night ? 0.78 : 0.95) }), 'ribbon');
   add(B.pad, new THREE.MeshStandardMaterial({ map: padTex(home, v, r), roughness: 0.75, side: THREE.DoubleSide }), 'pads', true);
   if (B.suite.n) { const st = suiteTex(r, warm || night); add(B.suite, new THREE.MeshStandardMaterial({ map: st, emissiveMap: st, emissive: 0xffffff, emissiveIntensity: 0.04 + 0.8 * lit, roughness: 0.25, metalness: 0.35, side: THREE.DoubleSide }), 'suites'); }
@@ -1182,9 +1199,10 @@ function sidelineCrowd(T, kit, sx, r) {   // camera-facing cut-outs standing in 
     const b = i * 4; idx.push(b, b + 1, b + 2, b + 2, b + 1, b + 3); }
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('corner', new THREE.Float32BufferAttribute(cor, 2)); g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); g.setIndex(idx);
   const m = new THREE.MeshStandardMaterial({ map: figureAtlas(T, kit, r), alphaTest: 0.5, roughness: 0.85, side: THREE.DoubleSide });
-  m.onBeforeCompile = sh => { sh.vertexShader = 'attribute vec2 corner;\n' + sh.vertexShader.replace('#include <beginnormal_vertex>', 'vec3 camL = cameraPosition - ( modelMatrix * vec4( position, 1.0 ) ).xyz;\nvec2 dh = normalize( camL.xz + vec2( 0.0001 ) );\nvec3 objectNormal = normalize( vec3( dh.x, 0.35, dh.y ) );')
-    .replace('#include <begin_vertex>', 'vec3 transformed = position + vec3( dh.y, 0.0, -dh.x ) * corner.x + vec3( 0.0, corner.y, 0.0 );'); };
-  m.customProgramCacheKey = () => 'sideline-figs';
+  // they jump on a big play (CROWDU), each on his own beat
+  m.onBeforeCompile = sh => { sh.uniforms.uCrowd = CROWDU; sh.vertexShader = 'attribute vec2 corner;\nuniform vec2 uCrowd;\n' + sh.vertexShader.replace('#include <beginnormal_vertex>', 'vec3 camL = cameraPosition - ( modelMatrix * vec4( position, 1.0 ) ).xyz;\nvec2 dh = normalize( camL.xz + vec2( 0.0001 ) );\nvec3 objectNormal = normalize( vec3( dh.x, 0.35, dh.y ) );')
+    .replace('#include <begin_vertex>', 'float hop = uCrowd.y * 0.3 * max( 0.0, sin( uCrowd.x * ( 9.0 + 3.0 * fract( position.z * 1.37 ) ) + position.z * 2.7 + position.x ) );\nvec3 transformed = position + vec3( dh.y, 0.0, -dh.x ) * corner.x + vec3( 0.0, corner.y + hop, 0.0 );'); };
+  m.customProgramCacheKey = () => 'sideline-figs2';
   const ms = new THREE.Mesh(g, m); ms.frustumCulled = false; ms.userData = { sx, off: 0 }; ms.name = 'sideline'; return ms;
 }
 function tree(B, x, z, h, kind, r) {   // a billboard tree: two crossed quads
@@ -1213,6 +1231,28 @@ function setWeather(kind) {
 // It has to read on a phone: a big, bright flag (bigger on phones), a yellow streak behind it in the air, and a ring that pops on the
 // grass where it lands. The official who saw it throws it from his hand (25_officials.js: M.crewFlag); without one (replays) it comes
 // in from a few yards off.
+// ---------------- contact shadows: a soft dark patch on the grass under every body ----------------
+// The sun's shadow map only covers the box round the ball; these ground everyone, everywhere. A body on the ground gets a long one.
+// Under stadium lights at night there are four faint ones, one away from each light tower. One instanced draw for all of them.
+const BLOB = { mesh: null, n: 0, max: 260, night: false }, _bP = new THREE.Vector3(), _bQ = new THREE.Quaternion(), _bS = new THREE.Vector3(), _bM = new THREE.Matrix4(), _bY = new THREE.Vector3(0, 1, 0);
+function blobInit() {
+  const c = mkCv(64, 64), x = c.getContext('2d'), g = x.createRadialGradient(32, 32, 0, 32, 32, 31); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.45, 'rgba(255,255,255,0.6)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64);
+  const geo = new THREE.PlaneGeometry(1, 1); geo.rotateX(-Math.PI / 2);
+  const m = new THREE.MeshBasicMaterial({ color: 0x000000, alphaMap: canvasTex(c, false), transparent: true, opacity: 0.42, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  BLOB.mesh = new THREE.InstancedMesh(geo, m, BLOB.max); BLOB.mesh.frustumCulled = false; BLOB.mesh.renderOrder = 1; BLOB.mesh.count = 0; scene.add(BLOB.mesh);
+}
+function blobAdd(x, z, ang, l, w) {
+  if (BLOB.n >= BLOB.max) return; _bP.set(x, 0.016, z); _bQ.setFromAxisAngle(_bY, ang); _bS.set(w, 1, l); BLOB.mesh.setMatrixAt(BLOB.n++, _bM.compose(_bP, _bQ, _bS));
+}
+function blobBody(p, J) {
+  if (!J || !BLOB.mesh) return; const pv = J.pelvis, hd = J.head, a = J.legs[0].ankle, b = J.legs[1].ankle, S = p.size || 1;
+  let x, z, ang, l, w;
+  if (pv.y < 0.5 * S) { x = (pv.x + hd.x) / 2; z = (pv.z + hd.z) / 2; ang = Math.atan2(hd.x - pv.x, hd.z - pv.z); l = Math.hypot(hd.x - pv.x, hd.z - pv.z) + 1.25 * S; w = 0.85 * S; }
+  else { x = (a.x + b.x) * 0.3 + pv.x * 0.4; z = (a.z + b.z) * 0.3 + pv.z * 0.4; ang = Math.atan2(b.x - a.x, b.z - a.z); l = Math.hypot(b.x - a.x, b.z - a.z) + 0.62 * S; w = 0.58 * S;
+    const up = Math.max(0, Math.min(a.y, b.y) - 0.12); if (up > 0.05) { const k = 1 / (1 + up * 2.2); l *= k; w *= k; } }
+  if (BLOB.night) { blobAdd(x, z, ang, l * 0.85, w * 0.85); for (let i = 0; i < 4; i++) { const t = Math.PI / 4 + i * Math.PI / 2, dx = Math.sin(t), dz = Math.cos(t); blobAdd(x + dx * 0.5 * S, z + dz * 0.5 * S, t, 1.15 * S, 0.42 * S); } }
+  else blobAdd(x, z, ang, l, w);
+}
 const flagsOn = []; let flagGeo = null, flagMat = null, flagRingG = null;
 function stepFlags(dt) {
   for (const F of flagsOn) {
@@ -1256,6 +1296,10 @@ function applyAtmo() {
   sun.color.set(at.tod === 'night' && !v.led ? 0xffe5c2 : P.sun); sun.intensity = P.sunI * (wet && sunny ? 0.45 : 1) * (at.tod === 'night' && !v.led ? 0.9 : 1);
   hemi.color.set(P.sky); hemi.groundColor.set(P.gnd); hemi.intensity = P.hemiI * (wet && sunny ? 1.6 : wet ? 1.15 : 1);
   fillL.intensity = P.fill; fillL.position.set(-sunDir.x * 40, 30, -sunDir.z * 40 + 40);
+  { const lights = at.tod === 'night' || at.tod === 'dome', soft = wet || at.tod === 'overcast' || at.tod === 'dome';
+    BLOB.night = at.tod === 'night'; if (BLOB.mesh) BLOB.mesh.material.opacity = BLOB.night ? 0.15 :soft ? 0.5 : at.tod === 'dusk' ? 0.38 : 0.32;
+    if (towerL) towerL.forEach((l, i) => { const a = Math.atan2(sunDir.x, sunDir.z) + (i ? 1.95 : -1.95), e = 0.62; l.position.set(Math.sin(a) * Math.cos(e) * 50, Math.sin(e) * 50, Math.cos(a) * Math.cos(e) * 50);
+      l.color.set(at.tod === 'night' && !v.led ? 0xffe2bc : 0xf2f4ff); l.intensity = lights ? P.sunI * (at.tod === 'dome' ? 0.22 : 0.34) : 0; }); }
   renderer.toneMappingExposure = P.exp * (wet && sunny ? 1.08 : 1);
   scene.fog.color.copy(col(wet ? hexMix(P.fog, '#9aa0a6', at.tod === 'night' ? 0.15 : 0.45) : P.fog)); scene.fog.near = P.fogN * (wet ? 0.55 : 1); scene.fog.far = P.fogF * (wet ? 0.45 : 1);
   // phone games: no stand shadow. The stands stay where they are while the field narrows, so the shadow lands on the empty grass beside
@@ -1273,7 +1317,7 @@ function applyGround(home) {
   const { v, at } = VEN, turf = v.surface === 'turf';
   fieldU.uMow.value.set(MOW_ID[v.mow] || 0, turf ? 0.075 : v.mow === 'diamond' || v.mow === 'checker' ? 0.1 : 0.12, turf ? 0 : 0.4, turf ? 1 : 0);
   apronU.uMow.value.set(0, { night: 0.85, dusk: 0.25 }[at.tod] || 0, 0, turf ? 1 : 0); flatU.uMow.value.set(0, 0, 0, turf ? 1 : 0);
-  fieldMat.roughness = at.weather === 'rain' ? 0.56 : turf ? 0.8 : 0.95; fieldMat.envMapIntensity = at.weather === 'rain' ? 1.15 : turf ? 0.35 : 0.5;
+  fieldMat.roughness = at.weather === 'rain' ? 0.56 : turf ? 0.8 : 0.95; WET.value = at.weather === 'rain' ? (turf ? 0.75 : 1) : at.weather === 'snow' ? 0.3 : 0;fieldMat.envMapIntensity = at.weather === 'rain' ? 1.15 : turf ? 0.35 : 0.5;
   { // stains on the kits: what the ground is made of today, and how wet it is (SOIL / DIRTK, read by every body material and groundDirt)
     const rain = at.weather === 'rain', snow = at.weather === 'snow', S = SOIL.value, set = (i, r, g, b, w) => S[i].set(r, g, b, w);
     if (turf) { set(0, 0.36, 0.36, 0.37, 0.35); set(1, 0.5, 0.62, 0.42, rain ? 0.5 : snow ? 0.3 : 0); set(2, 0.03, 0.03, 0.032, 0.5); DIRTK = rain ? 0.85 : 0.6; }        // rubber crumb, turf burn
@@ -1340,6 +1384,9 @@ const R = {
     hemi = new THREE.HemisphereLight(0xa3b4d8, 0x2b3a22, 0.34); scene.add(hemi);
     sun = new THREE.DirectionalLight(0xf4f6ff, 2.0); sun.castShadow = true; sun.shadow.mapSize.set(coarse ? 1024 : 2048, coarse ? 1024 : 2048); Object.assign(sun.shadow.camera, { left: -16, right: 16, top: 16, bottom: -16, near: 1, far: 170 }); sun.shadow.bias = -0.0005; sun.shadow.normalBias = 0.03; scene.add(sun, sun.target);
     fillL = new THREE.DirectionalLight(0xcfe0ff, 0.5); fillL.position.set(20, 25, 60); scene.add(fillL);
+    // under the lights a player is lit from every tower: two more soft key lights (no shadows), dark by day. PC only: on a phone every
+    // extra light is paid per pixel. Made here, once, so the light count never changes and no shader is rebuilt.
+    if (!coarse) towerL = [0, 1].map(() => { const l = new THREE.DirectionalLight(0xfff0d8, 0); scene.add(l); return l; });
     const c = document.createElement('canvas'); c.width = c.height = 4; BLANK = new THREE.CanvasTexture(c);
     skyMesh = makeSky(); scene.add(skyMesh);
     // the field, the apron round it, the border outside the sidelines and end lines, the two team areas, the pylons (all at full width; applyWidth fits them)
@@ -1367,6 +1414,7 @@ const R = {
     const lm = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.6 }), lace = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.008, 0.085), lm); lace.position.set(0, 0.084, 0); ballG.add(lace); scene.add(ballG);
     ringMat = new THREE.MeshBasicMaterial({ color: 0xf2c230, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide }); ringMesh = new THREE.Mesh(new THREE.RingGeometry(0.62, 0.78, 40), ringMat); ringMesh.rotation.x = -Math.PI / 2; ringMesh.visible = false; scene.add(ringMesh);
     tgtRing = new THREE.Mesh(new THREE.RingGeometry(0.75, 0.95, 40), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.55, depthWrite: false, side: THREE.DoubleSide })); tgtRing.rotation.x = -Math.PI / 2; tgtRing.visible = false; scene.add(tgtRing);
+    blobInit();
     { const dc = document.createElement('canvas'); dc.width = dc.height = 64; const x = dc.getContext('2d'); x.beginPath(); x.arc(32, 32, 22, 0, 7); x.fillStyle = '#fff'; x.fill(); x.lineWidth = 7; x.strokeStyle = 'rgba(20,24,32,.7)'; x.stroke();
       const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(AIMN * 3), 3));
       aimDots = new THREE.Points(g, new THREE.PointsMaterial({ size: 0.42, map: new THREE.CanvasTexture(dc), transparent: true, depthTest: false, depthWrite: false, color: 0xffe066, sizeAttenuation: true })); aimDots.frustumCulled = false; aimDots.visible = false; aimDots.renderOrder = 20; scene.add(aimDots);
@@ -1422,9 +1470,10 @@ const R = {
   overlay(play, side) { if (!play) { clearOverlay(); return; } drawOverlay(play, side); },
   // draw the play. opts: {ctl: player|null, target: player|null, camMode:'O'|'D', snapCam}
   draw(play, dt, opts = {}) {
+    BLOB.n = 0;
     if (play) {
       play.updatePoses();
-      for (const p of play.players) { const r = p._rig; if (r) updateSkin(r, play.poses[p.id]); }
+      for (const p of play.players) { const r = p._rig; if (r) { const J = play.poses[p.id]; updateSkin(r, J); if (r.visible !== false) blobBody(p, J); } }
       if (M.crewStep) M.crewStep(play, dt, opts);      // the officials and the chain crew (25_officials.js)
       const b = play.ball; if (b && b.p) { ballG.visible = true; ballG.position.set(b.p.x, b.p.y, b.p.z); ballG.scale.setScalar(opts.bigBall ? 1.9 : 1); if (b.state !== 'loose' && b.axis) { _ax.set(b.axis.x, b.axis.y, b.axis.z).normalize(); ballG.quaternion.setFromUnitVectors(_z1, _ax); if (b.state === 'air') ballG.quaternion.multiply(_q.setFromAxisAngle(_z1, (b.rot && b.rot.z) || 0)); } else if (b.rot) ballG.rotation.set(b.rot.x, b.rot.y, b.rot.z); } else if (ballG) ballG.visible = false;
       const c = opts.ctl; ringMesh.visible = !!c; if (c) { ringMesh.position.set(c.p.x, 0.02, c.p.z); ringMat.color.set(c.unit === 'O' ? 0xf2c230 : 0x5fd3ff); }
@@ -1436,6 +1485,7 @@ const R = {
     }
     else { if (M.crewStep) M.crewStep(null, dt, opts); estT += dt; const a = estT * 0.05; camPos.set(-38 * Math.cos(a), 17, 46 + 38 * Math.sin(a) * 0.6); camLook.set(0, 0, 46); camera.position.copy(camPos); camera.lookAt(camLook); camera.fov = H > W ? 62 : 48; camera.updateProjectionMatrix(); }
     stepParticles(dt); stepWeather(dt); if (flagsOn.length) stepFlags(dt);
+    if (BLOB.mesh) { BLOB.mesh.count = BLOB.n; BLOB.mesh.instanceMatrix.needsUpdate = true; }
     sun.target.position.copy(camLook); sun.position.copy(camLook).addScaledVector(sunDir, 80); sun.target.updateMatrixWorld();   // the shadow box follows the play
     if (board && (boardT += dt) > 0.5) { boardT = 0; paintBoard(false); }
     if (skyMesh) skyMesh.position.copy(camera.position); updateCut();
@@ -1576,5 +1626,5 @@ const R = {
 };
 Object.assign(R3D, R); Object.defineProperty(R3D, 'coarse', { get: () => coarse, configurable: true });
 // for the officials and the chain crew (src/render/25_officials.js)
-Object.assign(M, { crewRig, updateSkin, hideRig, disposeRig, col, mkCv, canvasTex: (c, rep) => canvasTex(c, rep), scene: () => scene, camera: () => camera, renderer: () => renderer, camLook, sunDir, venue: () => VEN, FW, XS, ZA, ZB });
+Object.assign(M, { crewRig, updateSkin, hideRig, disposeRig, blobBody, CROWDU, col, mkCv, canvasTex: (c, rep) => canvasTex(c, rep), scene: () => scene, camera: () => camera, renderer: () => renderer, camLook, sunDir, venue: () => VEN, FW, XS, ZA, ZB });
 })();
