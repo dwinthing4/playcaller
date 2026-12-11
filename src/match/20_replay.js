@@ -399,11 +399,14 @@ function judgeCall(g, pl, res, c) {
 function downAfter(c, i, t0) { const o = i * NV; for (let k = 0; k < c.T.length; k++) { const t = c.T[k]; if (t < t0 - 0.05) continue; if (t > t0 + 0.6) break; const A = c.F[k], knee = Math.min(A[o + 11 * 3 + 1], A[o + 15 * 3 + 1]) / 256, chest = A[o + 3 + 1] / 256; if (knee < 0.17 || chest < 0.72) return t - t0; } return null; }
 
 // ------------------------------------------------------------ challenges and reviews
+// 15-1-1: two challenges a game, each needs a timeout and a lost one costs it; a third once one of them succeeds (f). None in
+// overtime, and none after the two-minute warning: from there the booth decides (15-1-2)
 function chal(g, tid) { const C = g.rpc || (g.rpc = {}); return C[tid] || (C[tid] = { left: 2, used: 0, won: 0, bonus: false }); }
-const lateOf = (g, res) => g.q >= 5 || ((g.q === 2 || g.q === 4) && g.clock - ((res && res.t) || 0) <= g.WARN);
+const lateOf = (g, res) => g.q >= 5 || (RULES.warnQ(g.q, g.playoffs) && g.clock - ((res && res.t) || 0) <= g.WARN);
 function canChal(g, tid, res) { const ch = chal(g, tid); return ch.left > 0 && (g.to[tid] || 0) > 0 && !lateOf(g, res); }
 function resolve(g, c, C, done) {
-  const sc = C.ruled.td || C.ruled.turnover || C.ruled.safety;
+  // the booth (15-1-2-c..e): every score and turnover, and a 4th-down spot ruled short of the line to gain
+  const sc = C.ruled.td || C.ruled.turnover || C.ruled.safety || (C.kind === 'spot' && g.down === 4 && C.hurts === g.poss);
   if (sc) { if (C.wrong || C.forced || (C.close > 0.45 && R() < 0.55)) return booth(g, c, C, done); return done(C.ruled); }   // every score and turnover is looked at upstairs
   if (lateOf(g, C.ruled)) { if (C.forced || (C.wrong ? R() < 0.92 : R() < 0.35 * C.close)) return booth(g, c, C, done); return done(C.ruled); }
   const t = C.hurts, uPlay = g.mode === 'play' && !g.auto && t === g.user;
@@ -462,15 +465,26 @@ function review(g, c, C, kicker, then) {
 function decide(g, c, C, tid, done, quiet) {
   const word = C.wrong ? 'overturned' : C.close > 0.62 ? 'stands' : 'confirmed', res = C.truth; C.word = word;
   let note = '';
-  if (tid != null) { const ch = chal(g, tid); if (C.wrong) { ch.won++; if (ch.won >= 2 && !ch.bonus) { ch.bonus = true; ch.left++; } note = `${abbr(g, tid)} win the challenge${ch.bonus && ch.won === 2 ? ' and get a third' : ''}`; } else { g.to[tid] = Math.max(0, (g.to[tid] || 0) - 1); note = `${abbr(g, tid)} lose the challenge and a timeout`; } }
+  if (tid != null) { const ch = chal(g, tid); if (C.wrong) { ch.won++; if (ch.won >= 1 && !ch.bonus) { ch.bonus = true; ch.left++; } note = `${abbr(g, tid)} win the challenge${ch.bonus && ch.won === 1 ? ' and get a third' : ''}`; } else { g.to[tid] = Math.max(0, (g.to[tid] || 0) - 1); note = `${abbr(g, tid)} lose the challenge and a timeout`; } }
   g.pbp.push(`${M.qTxt(g.q)} ${M.clockTxt(g.clock)} — After review, the ruling on the field ${word === 'overturned' ? 'is overturned' : word === 'stands' ? 'stands' : 'is confirmed'}: ${C.wrong ? C.tA : C.rTxt}`);
   if (c) c.review = word;
+  if (word === 'overturned') runoff10(g, C);
   if (quiet) { M.tick(`After review: ${word === 'overturned' ? 'overturned, ' + C.tA.toLowerCase() : 'the call ' + word}`); return done(res); }
   const big = word === 'overturned' ? 'RULING OVERTURNED' : word === 'stands' ? 'RULING STANDS' : 'RULING CONFIRMED';
   ui.card.innerHTML = `<div class="rpk">AFTER REVIEW</div><b class="${word}">${big}</b><div class="rps">The ruling on the field ${word === 'overturned' ? 'is overturned' : word === 'stands' ? 'stands' : 'is confirmed'}: ${esc(C.wrong ? C.tA : C.rTxt)}.</div>${note ? `<div class="rpn">${esc(note)}</div>` : ''}<div class="rpt">Tap to continue</div>`;
   ui.card.classList.remove('show'); void ui.card.offsetWidth; ui.card.classList.add('show'); bcMute(4); if (M.buzz) M.buzz(word === 'overturned' ? 40 : 15);
   let fin = false; const go = () => { if (fin) return; fin = true; ui.card.onDone = null; ui.card.classList.remove('show'); bcMute(0); done(res); };
   ui.card.onDone = go; M.after(3000, go);
+}
+// 4-7-4: a reversal after the two-minute warning where the right call would have kept the clock running (a catch ruled out of
+// bounds that was down in the field, a fumble that was down by contact, a touchdown short of the line): 10 seconds come off,
+// unless a team spends a timeout to stop it (here the team that is behind, if it has one). Scaled: RULES.timing R10.
+function runoff10(g, C) {
+  const A = C.truth, B = C.ruled, stops = r => !!(r && (r.clockStop || r.td || r.turnover || r.safety || r.type === 'inc'));
+  if (!A || !B || stops(A) || !stops(B) || !RULES.warnQ(g.q, g.playoffs) || g.clock - (A.t || 0) > g.WARN || !g.tim) return;
+  const a = g.score[g.aid] - g.score[g.hid], behind = a < 0 ? g.aid : a > 0 ? g.hid : null;
+  if (behind != null && (g.to[behind] || 0) > 0) { g.to[behind]--; g.pbp.push(`${M.qTxt(g.q)} ${M.clockTxt(g.clock)} — ${abbr(g, behind)} timeout instead of the 10-second runoff`); return; }
+  g.clock = Math.max(0, g.clock - g.tim.R10); g.pbp.push(`${M.qTxt(g.q)} ${M.clockTxt(g.clock)} — 10-second runoff after the review`);
 }
 function redFlag(g, tid, then) {
   const f = ui.flag, T = g.T[tid]; f.querySelector('b').textContent = (T && (T.name || T.abbr) || '').toUpperCase(); f.style.setProperty('--rc', (T && T.c1) || '#333');
