@@ -502,7 +502,7 @@ function crewRig(o) {
   if (!capMat) capMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.84 });
   const capG = mergeGeos(CG.parts, CG.kind.map((k, i) => cols[i])), cap = new THREE.Mesh(capG, capMat); cap.castShadow = true; gear.add(cap);
   // the yellow flag tucked in the belt (hidden while it is out on the field)
-  if (!flagTuck) { flagTuck = { g: new THREE.PlaneGeometry(0.11, 0.17, 1, 2), m: new THREE.MeshStandardMaterial({ color: col('#ffd21a'), emissive: col('#3a2e00'), roughness: 0.9, side: THREE.DoubleSide }) }; flagTuck.g.translate(0, -0.085, 0); }
+  if (!flagTuck) { flagTuck = { g: new THREE.PlaneGeometry(0.085, 0.13, 1, 2), m: new THREE.MeshStandardMaterial({ color: col('#ffd21a'), emissive: col('#3a2e00'), roughness: 0.9, side: THREE.DoubleSide }) }; flagTuck.g.translate(0, -0.085, 0); }
   let tuck = null; if (o.flag !== false) { tuck = new THREE.Mesh(flagTuck.g, flagTuck.m); tuck.position.set(base.J.hipR[0] - 0.05, base.D.belt - 0.01, -0.105); tuck.rotation.set(0.25, 0.3, 0.12); bones[0].add(tuck); }
   const ratio = (o.ht || A.heightIn) / A.heightIn, pg = Math.sqrt(((o.wt || A.weightLb) * 0.4536) / (95 * Math.pow((o.ht || A.heightIn) / 73, 3)));
   return { root, bones, body, gear, extra: null, mats: [mat, hm], capG, base, m: bones.map(() => new Float64Array(12)), sz: ratio, g: ratio * Math.pow(pg / base.girth, 0.9), gb: null, dirt: null, scuff: null, visible: true, tuck, crew: true };
@@ -1226,7 +1226,7 @@ function stepFlags(dt) {
       else if (F.hist.length) F.hist.pop();
       F.trail.visible = F.hist.length > 1; const cp = camera.position;
       for (let i = 0; i < n; i++) { const h = F.hist[Math.min(i, F.hist.length - 1)] || [x, y, z], h2 = F.hist[Math.min(i + 1, F.hist.length - 1)] || h, dx = h2[0] - h[0], dy = h2[1] - h[1], dz = h2[2] - h[2];
-        let ox = dy * (cp.z - h[2]) - dz * (cp.y - h[1]), oy = dz * (cp.x - h[0]) - dx * (cp.z - h[2]), oz = dx * (cp.y - h[1]) - dy * (cp.x - h[0]); const ol = Math.hypot(ox, oy, oz) || 1, w = F.size * 0.28 * (1 - i / n);
+        let ox = dy * (cp.z - h[2]) - dz * (cp.y - h[1]), oy = dz * (cp.x - h[0]) - dx * (cp.z - h[2]), oz = dx * (cp.y - h[1]) - dy * (cp.x - h[0]); const ol = Math.hypot(ox, oy, oz) || 1, w = F.size * 0.4 * (1 - i / n);
         ox *= w / ol; oy *= w / ol; oz *= w / ol; P.setXYZ(i * 2, h[0] + ox, h[1] + oy, h[2] + oz); P.setXYZ(i * 2 + 1, h[0] - ox, h[1] - oy, h[2] - oz); }
       P.needsUpdate = true; F.trail.geometry.computeBoundingSphere(); }
     // the pop: two yellow rings spreading out on the grass where it lands
@@ -1525,9 +1525,10 @@ const R = {
     if (!flagGeo) { flagGeo = new THREE.PlaneGeometry(1, 1, 5, 5); const P = flagGeo.attributes.position; for (let i = 0; i < P.count; i++) { const x = P.getX(i), y = P.getY(i); P.setZ(i, Math.sin(x * 7 + y * 3) * 0.05 + Math.sin(i * 12.9898) * 0.012); } flagGeo.computeVertexNormals();
       flagMat = new THREE.MeshStandardMaterial({ color: col('#ffd21a'), emissive: col('#6a5400'), roughness: 0.85, side: THREE.DoubleSide }); flagRingG = new THREE.RingGeometry(0.42, 0.5, 40); flagRingG.rotateX(-Math.PI / 2); }
     const size = R3D.phone || coarse ? 0.85 : 0.62, mesh = new THREE.Mesh(flagGeo, flagMat); mesh.scale.setScalar(size); mesh.castShadow = true; mesh.renderOrder = 2; mesh.visible = false; scene.add(mesh);
-    const src = M.crewFlag && !R3D.noDirt ? M.crewFlag(f) : null, sx = f.x > 0 ? -1 : 1;
+    const src = M.crewFlag && !R3D.noDirt && !f.settled ? M.crewFlag(f) : null, sx = f.x > 0 ? -1 : 1;      // settled: put back on the grass after a replay
     const fx = src ? src.x : f.x + sx * (3 + Math.random() * 2), fz = src ? src.z : f.z - 3 - Math.random() * 3, d = Math.hypot(f.x - fx, f.z - fz);
     const F = { mesh, x: f.x, z: f.z, fx, fz, y0: src ? src.y : 1.9, delay: src ? src.delay : 0, T: Math.min(1.05, Math.max(0.42, 0.32 + d * 0.032)), apex: Math.min(4.2, 0.9 + d * 0.11), t: 0, spin: Math.random() * 6.28, size, hist: [] };
+    if (f.settled) F.t = F.delay + F.T + 2;
     // the streak behind it, and the ring that pops where it lands (both drawn over the grass, unlit)
     { const n = 9, g = new THREE.BufferGeometry(), al = new Float32Array(n * 2); for (let i = 0; i < n; i++) al[i * 2] = al[i * 2 + 1] = 0.75 * (1 - i / n);
       g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 6), 3)); g.setAttribute('alpha', new THREE.BufferAttribute(al, 1)); const idx = []; for (let i = 0; i < n - 1; i++) idx.push(i * 2, i * 2 + 1, i * 2 + 2, i * 2 + 2, i * 2 + 1, i * 2 + 3); g.setIndex(idx);

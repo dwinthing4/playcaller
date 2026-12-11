@@ -274,7 +274,8 @@ function crewStep(play, dt, opts) {
   const g = G0(); if (g && g.paused) dt = 0;
   T += dt;
   const off = !play || R3D.noDirt || !play.players || (play.players.length === 0 && !play.ball);      // replays, the menu flyover: no crew
-  if (off) { for (const o of crew.concat(chainMen)) vis(o, false); if (chain) chain.g.visible = false; lastPlay = null; return; }
+  // (a replay freezes the crew where they are; they carry on from there when it ends)
+  if (off) { for (const o of crew.concat(chainMen)) vis(o, false); if (chain) chain.g.visible = false; return; }
   if (play !== lastPlay) newPlay(play);
   const cam = M.camera(); pm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse); frus.setFromProjectionMatrix(pm);
   // what everyone is doing this frame
@@ -306,8 +307,10 @@ function crewStep(play, dt, opts) {
 }
 function newPlay(play) {
   lastPlay = play; D = null; K = null; const S = spotsFor(play), m = !play.players.length ? 'ko' : play.kick ? 'kick' : play.ret ? 'ret' : 'scrim';
-  for (const o of crew) { const s = S[o.role]; o.home = s; o.act = null; o.queue.length = 0; o.spotted = false; o.pen = null;
-    const far = Math.hypot(o.p.p.x - s.x, o.p.p.z - s.z) > 7 || m !== mode || !o.vis; if (far) place(o, s.x, s.z, s.face); o.tgt = { x: s.x, z: s.z, v: 2.6, face: s.face }; }
+  for (const o of crew) { const s = S[o.role]; o.home = s; o.spotted = false; o.tgt = { x: s.x, z: s.z, v: 2.6, face: s.face };
+    if (o.pen) continue;      // the referee finishes announcing the last play's penalty, then walks back
+    o.act = null; o.queue.length = 0;
+    const far = Math.hypot(o.p.p.x - s.x, o.p.p.z - s.z) > 7 || m !== mode || !o.vis; if (far) place(o, s.x, s.z, s.face); }
   mode = m;
   // a penalty announced for the play before (pre-snap dead-ball fouls come back here)
   for (const q of pend.splice(0)) signal(q.kind, q.o);
@@ -341,9 +344,14 @@ function signal(kind, o) {
 function penStep() {
   const R = crew.find(q => q.role === 'R'); if (!R || !R.pen) return;
   const P = R.pen, cam = M.camera(), hw = FIELD.halfW, endL = FIELD.goalZ + 10 * YD, sx = D ? D.x : lastPlay ? lastPlay.ballX || 0 : 0, sz = D ? D.z : lastPlay ? lastPlay.losZ : 0;
-  let dx = cam.position.x - sx, dz = cam.position.z - sz; const dl = Math.hypot(dx, dz) || 1; dx /= dl; dz /= dl;
-  const tx = cl(sx + dx * 7, -hw + 1, hw - 1), tz = cl(sz + dz * 7, -8, endL - 1);
-  R.tgt = { x: tx, z: tz, v: 4.2, face: Math.atan2(cam.position.x - R.p.p.x, cam.position.z - R.p.p.z) }; R.eyes.x = cam.position.x; R.eyes.z = cam.position.z;
+  // where the camera sees him: the grass under a point low and right of the middle of the frame, not too far from the spot
+  if (!P.at || !P.there) { const v = new THREE.Vector3(cam.aspect < 1 ? 0.1 : 0.28, -0.32, 0.5).unproject(cam).sub(cam.position); let tx, tz;
+    if (v.y < -1e-3) { const k = -cam.position.y / v.y; tx = cam.position.x + v.x * k; tz = cam.position.z + v.z * k; }
+    if (tx == null || Math.hypot(tx - sx, tz - sz) > 16) { let dx = cam.position.x - sx, dz = cam.position.z - sz; const dl = Math.hypot(dx, dz) || 1; tx = sx + dx / dl * 5; tz = sz + dz / dl * 5; }
+    P.at = { x: cl(tx, -hw + 1, hw - 1), z: cl(tz, -8, endL - 1) }; }
+  const tx = P.at.x, tz = P.at.z;
+  if (!R.vis && !P.there && Math.hypot(R.p.p.x - tx, R.p.p.z - tz) > 3) { const fx = tx + (tx - cam.position.x > 0 ? 1.5 : -1.5); place(R, fx, tz - 1.5, Math.atan2(cam.position.x - fx, cam.position.z - tz)); }     // off screen: he is simply there
+  R.tgt ={ x: tx, z: tz, v: 4.2, face: Math.atan2(cam.position.x - R.p.p.x, cam.position.z - R.p.p.z) }; R.eyes.x = cam.position.x; R.eyes.z = cam.position.z;
   if (!P.there && (Math.hypot(R.p.p.x - tx, R.p.p.z - tz) < 1.2 || T - P.t0 > 1.4)) { P.there = true; let t0 = T + 0.15;
     for (const [k, dur, dir] of P.seq) { R.queue.push({ k, t0, dur, dir, cam: true }); t0 += dur; } P.end = t0; }
   if (P.there && T > P.end) R.pen = null;
@@ -352,5 +360,5 @@ function penStep() {
 // a penalty called while no play is on the field yet is held for the next one
 function signalApi(kind, o) { if (!lastPlay) { pend.push({ kind, o }); return; } signal(kind, o); }
 Object.assign(M, { crewPrepare, crewClear, crewStep, crewFlag });
-Object.assign(R3D, { signal: signalApi, crew: () => crew.map(o => ({ role: o.role, x: +o.p.p.x.toFixed(2), z: +o.p.p.z.toFixed(2), vis: o.vis, act: o.act ? o.act.k : null })) });
+Object.assign(R3D, { signal: signalApi, crew: () => crew.map(o => ({ role: o.role, x: +o.p.p.x.toFixed(2), z: +o.p.p.z.toFixed(2), vis: o.vis, act: o.act ? o.act.k : null, pen: !!o.pen, q: o.queue.length, flag: o.flagOut })) });
 })();
