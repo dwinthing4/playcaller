@@ -104,6 +104,17 @@ Games not played live (CPU vs CPU, Instant, Sim week) run through the league's p
 Meters. x = sideline to sideline (0 = middle, +x = offense's LEFT when facing downfield), z = downfield for the offense, y up.
 Playbook dy (+ = right) maps to x = -dy * YD. Engine always runs plays toward +z; the renderer flips for the other direction.
 
+## Difficulty and the AI's eyes (src/engine/20_play.js)
+- `PHYS.DIFF[level]` = what the CPU side playing against the user gets: `ai`/`user` rating points (speed and acceleration take half), `react`
+  (s added to reaction/recognition), `tk` (tackle security), `iq` (the CPU side's smarts: `Play.iq` = the defense's when you have the ball,
+  `Play.oiq` = the offense's when you are on defense), `learn` (how fast the film, the QB scouting and the coordinators adjust). CPU vs CPU
+  and your own teammates always play at BASE (= Rookie, the old Pro). `PHYS.assist(level)` = the helps the level gives you: `aimHint`
+  (green aim ring), `tags` (OVR on receiver tags), `throwK`, `jukeK`, `autoTk`, `shedK`. The match asks it only through `assist(k)`.
+  The league's `DIFFS` (10_data.js) mirrors ai/user for the quick sim and holds the text the Settings and new-career screens show.
+- `p.eyes = {x, z}` on an engine Player: where his head is turned, set by the AI every frame (QB through his reads, zones on the QB,
+  receivers back for the ball, pursuers on the carrier...); null = looking where he goes. Zone defenders read the passer's look
+  (`Play.qbLook()`: a CPU QB's eyes, or your aim) more the longer he stares, harder at the higher levels.
+
 ## Geography, travel, city weather, map (src/league/15_geo.js, src/ui/64_mapdata.js + 65_map.js/.css)
 - `geoTeam(T)` = where a team plays (fictional city table GEO_CITY, real stadiums GEO_REAL by team id, cached as `T.gk`), with roof
   ('open'|'dome'|'retract'), surface, altitude and a climate (Sep/Jan highs, rain, snow, wind). `geoSite(name)` for neutral sites (g.site).
