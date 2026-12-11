@@ -54,7 +54,9 @@ function crewPrepare(home) {
 }
 function crewClear() {
   for (const o of crew.concat(chainMen)) { M.disposeRig(o.rig); if (o.rig.capG) o.rig.capG.dispose(); }
-  crew = []; chainMen = []; if (chain) { M.scene().remove(chain.g); chain.g.traverse(n => { if (n.geometry) n.geometry.dispose(); if (n.material && n.material.map) n.material.map.dispose(); if (n.material) n.material.dispose(); }); chain = null; }
+  crew = []; chainMen = [];
+  if (chain) { const seen = new Set(), done = x => { if (!x || seen.has(x)) return; seen.add(x); if (typeof x.dispose === 'function') x.dispose(); };
+    M.scene().remove(chain.g); chain.g.traverse(n => { done(n.geometry); for (const m of [].concat(n.material || [])) { done(m.map); done(m.emissiveMap); done(m); } }); done(chain.tex); chain = null; }
   ready = false; lastPlay = null;
 }
 function vis(o, v) { if (o.vis === v) return; o.vis = v; M.hideRig(o.rig, v); o.rig.root.visible = v; }
