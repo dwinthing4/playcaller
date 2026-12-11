@@ -59,8 +59,8 @@ class Play {
     const o = this.o, op = this.op, dp = this.dp, los = this.losZ, bx = this.ballX, flip = op.flip ? -1 : 1;
     const fat = o.fatigue || {};
     const mk = (e, unit, bonus, dB) => {
-      // the level's rating points: speed and acceleration get half of them (the CPU plays smarter and surer at the top levels, not superhuman)
-      const ra = e.rp.a || {}, rp = dB ? Object.assign({}, e.rp, { a: Object.assign({}, ra, { spd: (ra.spd ?? 50) - dB * 0.5, acc: (ra.acc ?? 50) - dB * 0.5 }) }) : e.rp, en = cl(fat[e.rp.id] ?? 1, 0, 1);
+      // the level's rating points: speed and acceleration get three quarters of them (the CPU plays smarter and surer at the top levels, not superhuman)
+      const ra = e.rp.a || {}, rp = dB ? Object.assign({}, e.rp, { a: Object.assign({}, ra, { spd: (ra.spd ?? 50) - dB * 0.25, acc: (ra.acc ?? 50) - dB * 0.25 }) }) : e.rp, en = cl(fat[e.rp.id] ?? 1, 0, 1);
       const pr = physFrom(rp, bonus, en);
       pr.vmax *= 1 - 0.07 * (1 - en);                         // tired legs: a step slower at the top end too (and he reacts later, see the defense below)
       const dyM = (unit === 'O' ? flip : 1) * latM(e.dy);
@@ -649,7 +649,7 @@ class Play {
   // pocket feel: a rusher coming around the edge (beside or behind him) -> step up into the pocket; pressure in his face -> slide away from it.
   // He stays inside the tackle box and never drifts back into the rush. Feel (awareness, and a CPU QB's level against you) decides how soon he moves.
   pocketMove(q) {
-    const feel = cl((q.A.awr - 35) / 55, 0.25, 1.1) * cl((this.oiq || 0.85) / 0.85, 0.8, 1.3), R = 3 + 1.4 * Math.min(1, feel);
+    const feel = cl((q.A.awr - 45) / 60, 0.2, 1) * cl((this.oiq || 0.85) / 0.85, 0.8, 1.3), R = 3 + 1.4 * Math.min(1, feel);
     let up = 0, face = 0, side = 0;
     for (const d of this.D) { if (d.bondBy || !d.upright()) continue; const dx = d.p.x - q.p.x, dz = d.p.z - q.p.z, dd = Math.hypot(dx, dz); if (dd > R || dd < 1e-3) continue;
       const w = (R - dd) / R;
@@ -1270,15 +1270,17 @@ class Play {
     let result = 'inc', who = null;
     // a jump ball goes to the better hands, leaper and body: catching + jumping + strength + height against the defender's ball skills
     const battle = off && def ? cl((off.p.jball - def.p.dball) / 45 + (off.p.size - def.p.size) * 1.5 + ((off.p.jumpY || 0) - (def.p.jumpY || 0)) * 0.8, -0.5, 0.5) : 0;
+    // (cx: at the higher levels, with you on offense, the coverage plays the catch point better: a hand in from a step further, fewer clean catches in traffic)
+    const cx = this.userSide === 'O' ? Math.max(0, this.iq - BASE.iq) : 0;
     if (!lineDrive) {
-      if (def && (!off || def.d <= off.d + 0.25)) {
+      if (def && (!off || def.d <= off.d + 0.25 + cx * 0.6)) {
         const dA = def.p.A, ballhawk = def.p.tr.includes('ballhawk') ? 0.1 : 0;
-        const pInt = cl(0.115 + (off ? 0 : 0.16) + (0.95 - def.d) * 0.12 + (dA.hnd - 60) / 260 + ballhawk + (def.p.swatT > 0 ? -0.02 : 0), 0.02, 0.45), pPD = cl(0.45 + ((dA.mcv + dA.zcv) / 2 - 65) / 150 + (def.p.swatT > 0 ? 0.22 : 0) - (off ? battle * 0.25 : 0), 0.2, 0.8);
+        const late = off && def.d > off.d + 0.25 ? 0.35 : 1, pInt = cl(0.115 + (off ? 0 : 0.16) + (0.95 - def.d) * 0.12 + (dA.hnd - 60) / 260 + ballhawk + (def.p.swatT > 0 ? -0.02 : 0), 0.02, 0.45) * late, pPD = cl(0.45 + ((dA.mcv + dA.zcv) / 2 - 65) / 150 + (def.p.swatT > 0 ? 0.22 : 0) - (off ? battle * 0.25 : 0) + cx * 0.3, 0.2, 0.85);
         const r = this.r(); if (r < pInt) { result = 'int'; who = def.p; } else if (r < pInt + pPD || !off) { result = 'pbu'; who = def.p; }
       }
       if (result === 'inc' && off) {
         let pc = off.p.hands + 0.07 - Math.max(0, off.d - 0.75) * 0.3;
-        if (def) pc -= cl(1 - def.d / 1.8, 0, 1) * cl(0.5 - battle * 0.3 - (off.p.tr.includes('hands') ? 0.1 : 0), 0.1, 0.7);
+        if (def) pc -= cl(1 - def.d / (1.8 + cx * 1.2), 0, 1) * cl(0.5 - battle * 0.3 - (off.p.tr.includes('hands') ? 0.1 : 0), 0.1, 0.7) * (1 + cx);
         pc -= Math.max(0, Math.hypot(at.x - B.from.x, at.z - B.from.z) / YD - 20) * 0.014;     // a long ball comes in over the shoulder: harder to track and secure
         if (this.env.wet) pc -= this.env.snow ? 0.05 : 0.04; pc -= this.env.cold * 0.02;
         if (this.r() < cl(pc, 0.05, 0.97)) { result = 'catch'; who = off.p; } else result = off.d < 0.85 && !(def && def.d < 1.2) ? 'drop' : 'off';
