@@ -46,7 +46,9 @@ function crewPrepare(home) {
   crew = ROLES.map((role, i) => person(role, i, Object.assign(look(i), { num: 1 + ((r() * 130) | 0), shirt: 'stripes', cap: role === 'R' ? CAP.R : CAP.crew, piping: role === 'R' ? '#151518' : '#f3f2ec' })));
   // the chain crew: two rod men and the box man in orange bibs (people on a PC; the rods and the box alone on a phone)
   chain = buildChain();
-  if (!(R3D.phone || R3D.coarse)) chainMen = [0, 1, 2].map(i => person('chain', 10 + i, Object.assign(look(10 + i), { shirt: '#e8642a', collar: '#e8642a', pants: '#2a2c31', cap: '#151518', flag: false, num: null, long: cold })));
+  if (!(R3D.phone || M.coarse())) chainMen = [0, 1, 2].map(i => person('chain', 10 + i, Object.assign(look(10 + i), { shirt: '#e8642a', collar: '#e8642a', pants: '#2a2c31', cap: '#151518', flag: false, num: null, long: cold })));
+  // on a phone they cast no shadow-map shadow (their contact shadows ground them): seven fewer bodies in the shadow pass
+  if (R3D.phone || M.coarse()) for (const o of crew) { o.rig.body.castShadow = false; o.rig.gear.traverse(n => { n.castShadow = false; }); }
   for (const o of crew.concat(chainMen)) { place(o, 0, -30, 0); vis(o, false); }
   lastPlay = null; mode = ''; ready = true; T = 0; pend = [];
 }

@@ -10,7 +10,7 @@ const [vw, vh, dpr] = which === 'phone' ? [390, 844, 2] : [1280, 800, 1];
 const ctx = await browser.newContext({ viewport: { width: vw, height: vh }, deviceScaleFactor: dpr, hasTouch: dpr > 1, isMobile: dpr > 1 });
 const page = await ctx.newPage(); const errs = [];
 page.on('pageerror', e => errs.push(e.message)); page.on('console', m => { if (m.type() === 'error' && !/fonts|net::|ERR_/.test(m.text())) errs.push(m.text()); });
-await page.goto('file:///' + root + '/dist/playcaller.html'); await page.waitForTimeout(400);
+await page.goto('file:///' + (process.env.DIST || root + '/dist/playcaller.html').replace(/\\/g, '/')); await page.waitForTimeout(400);     // DIST=<other build> for an A/B
 await page.evaluate(([tod, wx]) => { if (tod || wx) R3D.venueOverride = Object.assign({}, tod ? { tod } : {}, wx ? { weather: wx } : {}); NG.slot = 2; NG.qlen = 120; createLeague(); pickTeam(L.teams[3].id); startUserGame('watch'); }, [tod, wx]);
 for (let i = 0; i < 400; i++) { if (await page.evaluate(() => MATCH._G && MATCH._G.ready)) break; await page.waitForTimeout(250); }
 await page.click('#mKick').catch(() => { });

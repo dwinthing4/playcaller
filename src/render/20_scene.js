@@ -1626,5 +1626,5 @@ const R = {
 };
 Object.assign(R3D, R); Object.defineProperty(R3D, 'coarse', { get: () => coarse, configurable: true });
 // for the officials and the chain crew (src/render/25_officials.js)
-Object.assign(M, { crewRig, updateSkin, hideRig, disposeRig, blobBody, CROWDU, col, mkCv, canvasTex: (c, rep) => canvasTex(c, rep), scene: () => scene, camera: () => camera, renderer: () => renderer, camLook, sunDir, venue: () => VEN, FW, XS, ZA, ZB });
+Object.assign(M, { crewRig, updateSkin, hideRig, disposeRig, blobBody, CROWDU, coarse: () => coarse, col, mkCv, canvasTex: (c, rep) => canvasTex(c, rep), scene: () => scene, camera: () => camera, renderer: () => renderer, camLook, sunDir, venue: () => VEN, FW, XS, ZA, ZB });
 })();
