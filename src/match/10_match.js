@@ -67,7 +67,7 @@ function open(o) {
   G = { o, g: o.g, mode: o.mode || 'play', user: o.userTid, H, A, hid: H.id, aid: A.id, T: { [H.id]: H, [A.id]: A },
     kits: { [H.id]: has('kitFor') ? LG.kitFor(H, true) : null, [A.id]: has('kitFor') ? LG.kitFor(A, false) : null },
     score: { [H.id]: 0, [A.id]: 0 }, q: 1, qlen, clock: qlen, to: { [H.id]: 3, [A.id]: 3 }, poss: H.id, yl: 25, down: 1, togo: 10, ballX: 0,
-    runoff: 0, RUN: clamp(qlen * 0.035, 3, 22), WARN: Math.min(120, qlen * 0.25), warned: {}, toChecked: false,
+    runoff: 0, tim: RULES.timing(qlen), RUN: RULES.timing(qlen).RUN, WARN: RULES.timing(qlen).WARN, warned: {}, toChecked: false, ot: null, untimed: false, koAdj: null,
     st: {}, snaps: {}, perf: {}, injuries: [], pbp: [], drives: [], drive: null, fat: {}, ts: { [H.id]: { fd: 0, to: 0 }, [A.id]: { fd: 0, to: 0 } },
     stage: 'load', play: null, speed: 1, time: 0, timers: [], pat: null, kickNext: null, freeKick: false, recvFirst: null, over: false, sim: null,
     diff: (L0 && L0.diff) || 'pro', playoffs: !!(L0 && L0.phase === 'playoffs'), seed: (Math.random() * 1e9) >>> 0, playN: 0, userSlot: 'LB1', flip: false,
@@ -125,120 +125,164 @@ function frame(now) {
 }
 
 // ------------------------------------------------------------ game flow
+// the coin toss: the winner (almost always) defers, so one team receives now and the other after halftime (4-2-2)
 function startGame() {
   G.recvFirst = R() < 0.5 ? G.hid : G.aid;
   banner('KICKOFF', `${TM(G.recvFirst).name} receive`, 'good', 1500);
   after(1300, () => doKickoff(opp(G.recvFirst)));
 }
-// kickoffs: deep (the usual), squib (a low skipper: no big return, but a shorter field), onside (a live ball at 10 yards: about 1 in 10 when
-// they expect it, half the time as a surprise). The kicking unit picks: you on the power bar, the CPU by the score and the clock.
+// the clock rules of this period (RULES.timing / warnQ / lateClock): a two-minute warning here? late in a half (the clock waits for the snap)?
+const warnNow = () => RULES.warnQ(G.q, G.playoffs);
+const lateNow = () => RULES.lateClock(G.q, G.clock, G.tim, G.playoffs);
+// kickoffs (Rule 6, 2026): from the 35 (a safety kick from the 20), the landing zone is the receiving 20 to the goal line. Deep (the usual:
+// into the landing zone or the end zone), squib (a low line drive that skips through the landing zone: no big return, a shorter field),
+// onside (declared, so the hands team is always ready: about 1 in 10 come back). The kicking unit picks: you on the power bar, the CPU by
+// the score and the clock. Touchback: the 35 from the air, the 20 after a bounce in the landing zone (RULES.koTouchback).
+function koFrom(kicker, free) { const adj = G.koAdj && G.koAdj.tid === kicker ? G.koAdj.yds : 0; G.koAdj = null; return Math.min(50, (free ? RULES.KO.safety : RULES.KO.from) + adj); }
 function doKickoff(kicker, free, q) {
   gmKick(kicker);      // offense / defense only: who kicks, covers and returns
   const recv = opp(kicker), KT = TM(kicker), k = P(has('depthPick') ? LG.depthPick(KT, 'K', 0) : null), kp = k ? k.a.kpw : 70;
   G.freeKick = false; G.stage = 'kick';
-  const visual = glOk && !G.sim && G.mode !== 'instant', from = free ? 20 : 35, wy = RULES.kickYds(kickWx(kicker)), user = userCalls(kicker) && !G.sim, kind = user ? null : kickKindFor(kicker, free);
+  const visual = glOk && !G.sim && G.mode !== 'instant', from = koFrom(kicker, free), wy = RULES.kickYds(kickWx(kicker)), user = userCalls(kicker) && !G.sim, kind = user ? null : kickKindFor(kicker, free);
+  if (from !== (free ? RULES.KO.safety : RULES.KO.from)) tick(`${KT.name} kick off from ${from === 50 ? 'the 50' : 'their ' + from}: the penalty from the touchdown`);
   if (visual) {
-    const drift = -windFor(kicker).x * 0.35, spec = qq => { const dist = clamp(57 + (kp - 60) * 0.3 + (qq != null ? (qq - 0.6) * 16 : gauss() * 5) - (free ? 8 : 0) + wy, 38, 80);
+    // a safety kick goes for distance (it has to reach the landing zone 60 yards away); a kick from the 50 just clears the end zone
+    const drift = -windFor(kicker).x * 0.35, spec = qq => { const dist = clamp(57 + (kp - 60) * 0.3 + (qq != null ? (qq - 0.6) * 16 : gauss() * 5) + (free ? 5 : 0) + wy, 38, 80);
       return { landYd: Math.max(-9, 100 - from - dist), hang: clamp(3.75 + (kp - 60) / 90 + (qq != null ? (qq - 0.5) * 0.6 : gauss() * 0.25), 3.2, 4.8), x: clamp(gauss() * 6 + drift, -20, 20) }; };
-    if (user) { if (retPlay('kickoff', kicker, 0, 0, 4, from, true)) return kickPower('kickoff', k, (qq, kk) => kickoffGo(kicker, free, kk || 'deep', qq, spec), kickKindFor(kicker, free)); }
-    else if (kind !== 'deep' || kobRoll(k, null)) { const k2 = kind !== 'deep' ? kind : 'oob'; if (retPlay('kickoff', kicker, 0, 0, 4, from, true)) { const pl = G.play; return after(1100, () => { if (G && G.play === pl) kickoffGo(kicker, free, k2, null, spec); }); } }
-    else { const sp = spec(null); if (retPlay('kickoff', kicker, sp.landYd, sp.x, sp.hang, from)) return; }
+    const ret = (lY, x, h, w) => { if (!retPlay('kickoff', kicker, lY, x, h, from, w)) return false; G.retPlay.free = !!free; return true; };
+    if (user) { if (ret(0, 0, 4, true)) return kickPower('kickoff', k, (qq, kk) => kickoffGo(kicker, free, kk || 'deep', qq, spec), kickKindFor(kicker, free)); }
+    else if (kind !== 'deep' || kobRoll(k, null)) { const k2 = kind !== 'deep' ? kind : 'oob'; if (ret(0, 0, 4, true)) { const pl = G.play; return after(1100, () => { if (G && G.play === pl) kickoffGo(kicker, free, k2, null, spec); }); } }
+    else { const sp = spec(null); if (sp.landYd > RULES.KO.lz) return kickShort(kicker, free, from, sp.landYd); if (ret(sp.landYd, sp.x, sp.hang)) return; }
   }
   const kk = kind || 'deep';
-  if (kk === 'deep' && kobRoll(k, null)) return kickOOB(kicker);
-  if (kk === 'onside') { const exp = onsideExpected(recv, kicker), got = R() < onsideOdds(exp, k), spot = from + Math.round(10 + R() * 3); noteOnside(kicker);
+  if (kk === 'deep' && kobRoll(k, null)) return kickOOB(kicker, free, from);
+  if (kk === 'onside') { const got = R() < onsideOdds(true, k), spot = from + Math.round(10 + R() * 3); noteOnside(kicker);
     G.pbp.push(`${qTxt(G.q)} ${clockTxt(G.clock)} ${KT.abbr} onside kick: recovered by ${got ? KT.abbr : TM(recv).abbr}`); G.clock = Math.max(0, G.clock - 3);
     banner(got ? 'ONSIDE KICK!' : 'ONSIDE KICK', `${got ? KT.name : TM(recv).name} recover`, isU(got ? kicker : recv) ? 'good' : 'bad', 1800); return after(1800, () => got ? setPossession(kicker, spot, 'Onside') : setPossession(recv, 100 - spot, 'kick')); }
   if (kk === 'squib') { const ret = clamp(Math.round(30 + gauss() * 5), 15, 48), muff = R() < 0.015; G.clock = Math.max(0, G.clock - 5);
     banner(muff ? 'LOOSE BALL!' : `SQUIB · ${TM(recv).abbr} ${ret}`, muff ? `${KT.name} recover` : 'Fielded on the hop', '', 1500); return after(1500, () => muff ? setPossession(kicker, 100 - ret, 'kick') : setPossession(recv, ret, 'kick')); }
-  const tb = !free && R() < clamp(0.38 + (kp - 60) * 0.012 + wy * 0.02, 0.15, 0.88), deep = tb ? 72 : clamp(60 + gauss() * 5 - (free ? 12 : 0) + wy, 45, 70);
-  const RT = TM(recv), rid = has('depthPick') ? LG.depthPick(RT, 'WR', 2) : null, ret = clamp(Math.round(23 + gauss() * 7 + (free ? 9 : 0) + (R() < 0.06 ? 18 : 0)), 5, 60), retTD = !tb && R() < 0.01, muff = !tb && !retTD && R() < 0.008;
+  // deep: with the touchback at the 35 most kickoffs come down in the landing zone and are returned (2025: about 3 in 4 returned, a
+  // return ends near the 29); a big leg (or a kick from the 50) puts more of them out of the end zone; now and then one comes down short
+  if (R() < (free ? 0.2 : 0.008) * RULES.disc(k ? k.a.kac : 65)) return kickShort(kicker, free, from, Math.round(100 - from - clamp(45 + gauss() * 6, 30, 58)));
+  const tb = from >= 50 ? R() < 0.85 : !free && R() < clamp(0.17 + (kp - 70) * 0.008 + wy * 0.015, 0.05, 0.4), deep = tb ? 72 : clamp(60 + gauss() * 5 + (free ? 4 : 0) + wy, 45, 70);
+  const RT = TM(recv), rid = has('depthPick') ? LG.depthPick(RT, 'WR', 2) : null, ret = clamp(Math.round(28 + gauss() * 7 + (free ? 4 : 0) + (R() < 0.06 ? 18 : 0)), 5, 60), retTD = !tb && R() < 0.01, muff = !tb && !retTD && R() < 0.008;
   kickoffVisual(kicker, deep, () => {
-    if (tb) { banner('TOUCHBACK', `${TM(recv).name} start at the 25`, '', 1500); return after(1500, () => setPossession(recv, 25, 'kick')); }
+    if (tb) { const ty = RULES.koTouchback(from, null); banner('TOUCHBACK', `${TM(recv).name} start at the ${ty}`, '', 1500); return after(1500, () => setPossession(recv, ty, 'kick')); }
     G.clock = Math.max(0, G.clock - 5);
-    if (retTD) { banner('KICK RETURN TD!', `${pnm(rid)} takes it the distance`, isU(recv) ? 'good' : 'bad', 2400); return after(2400, () => score(recv, 6, 'Kick return TD', true)); }
+    if (retTD) { banner('KICK RETURN TD!', `${pnm(rid)} takes it the distance`, isU(recv) ? 'good' : 'bad', 2400); G.poss = recv; return after(2400, () => score(recv, 6, 'Kick return TD', true)); }
     if (muff) { banner('FUMBLE!', `${KT.name} recover the kickoff`, isU(kicker) ? 'good' : 'bad', 2000); return after(2000, () => setPossession(kicker, 100 - ret, 'kick')); }
     banner(`RETURN TO THE ${ret > 50 ? 100 - ret : ret}`, `${pnm(rid)} brings it back`, '', 1500); after(1500, () => setPossession(recv, simRetFoul(recv, kicker, ret), 'kick'));
   });
 }
 // the kick is away (a played-out return): deep through kickGo, squib and onside through the engine's own kick types
 function kickoffGo(kicker, free, kind, qq, spec) {
-  const k = kickerOf(kicker, 'K'), pl = G.play, recv = opp(kicker);
-  if (kind === 'oob' || (kind === 'deep' && kobRoll(k, qq))) return kickOOB(kicker);
+  const k = kickerOf(kicker, 'K'), pl = G.play, from = G.retPlay && G.retPlay.from != null ? G.retPlay.from : (free ? RULES.KO.safety : RULES.KO.from);
+  if (kind === 'oob' || (kind === 'deep' && kobRoll(k, qq))) return kickOOB(kicker, free, from);
   if (kind === 'onside' || kind === 'squib') {
-    const expect = kind === 'onside' && onsideExpected(recv, kicker), sp = PHYS.KICKS[kind](R() < 0.5 ? -1 : 1, qq != null ? qq : 0.5 + R() * 0.45, 100 - (free ? 20 : 35)); if (kind === 'onside') noteOnside(kicker);
-    if (pl && pl.kickSpecial && pl.kickSpecial(kind, sp.x, sp.landYd * YDm, sp.hang, expect)) { if (G.retPlay) Object.assign(G.retPlay, { landYd: sp.landYd, hang: sp.hang, special: kind }); G.stage = 'live'; G.preT = G.time; tick(kind === 'onside' ? (expect ? 'Onside kick! They were ready for it' : 'Surprise onside kick!') : 'A squib kick along the ground'); return; }
+    const sp = PHYS.KICKS[kind](R() < 0.5 ? -1 : 1, qq != null ? qq : 0.5 + R() * 0.45, 100 - from); if (kind === 'onside') noteOnside(kicker);
+    if (kind === 'squib') sp.landYd = Math.min(sp.landYd, RULES.KO.lz - 1 - R() * 6);      // a legal squib skips in the landing zone (6-2-4: short of it is a foul)
+    if (pl && pl.kickSpecial && pl.kickSpecial(kind, sp.x, sp.landYd * YDm, sp.hang, kind === 'onside')) { if (G.retPlay) Object.assign(G.retPlay, { landYd: sp.landYd, hang: sp.hang, special: kind }); G.stage = 'live'; G.preT = G.time; tick(kind === 'onside' ? 'Onside kick! The hands team is ready for it' : 'A squib kick along the ground'); return; }
   }
-  const sp = spec(qq); kickGo(sp.landYd, sp.x, sp.hang);
+  const sp = spec(qq); if (sp.landYd > RULES.KO.lz) return kickShort(kicker, free, from, sp.landYd);
+  kickGo(sp.landYd, sp.x, sp.hang);
 }
 // which kickoff the kicking team wants: onside when it needs the ball back late, a squib to keep it away from a dangerous returner late in a half
 function kickKindFor(kicker, free) {
   if (free || G.pat) return 'deep'; const sd = G.score[kicker] - G.score[opp(kicker)], late4 = G.q >= 4 ? G.clock / G.qlen : 9;
   if (sd < 0 && sd >= -16 && late4 < (sd >= -8 ? 0.28 : 0.5)) return 'onside';
-  if (sd < 0 && G.q >= 3 && R() < 0.006) return 'onside';                                         // the odd surprise
   const rr = TM(opp(kicker)).roster && retThreat(opp(kicker)), lateH = (G.q === 2 || G.q >= 4) && G.clock < G.qlen * 0.15;
   if ((lateH && sd >= 0 && R() < 0.45) || (rr && R() < 0.15)) return 'squib';
   return 'deep';
 }
 function retThreat(tid) { const T = TM(tid); return (T.roster || []).map(P).some(p => p && ['WR', 'RB', 'CB'].includes(p.pos) && p.a.spd >= 92 && p.a.elu >= 86); }
-// the receiving team is ready (the hands team is on) when the kicking team trails late, or has already tried one today
-function onsideExpected(recv, kicker) { const sd = G.score[kicker] - G.score[recv]; return (G.q >= 4 && sd < 0 && G.clock < G.qlen * 0.55) || !!(G.onsides && G.onsides[kicker]); }
 function noteOnside(kicker) { (G.onsides = G.onsides || {})[kicker] = ((G.onsides || {})[kicker] || 0) + 1; }
+// an onside kick is declared (6-1-6), so the hands team is always on (expect); the surprise odds are what the engine measures without it
 function onsideOdds(expect, k) { return clamp((expect ? 0.11 : 0.52) + (k ? (k.a.kac - 70) / 600 : 0), 0.04, 0.65); }       // measured in the engine (qa/onside_test.cjs)
-// a kickoff that sails out of bounds: the receiving team takes it at its 40
+// a kickoff that sails out of bounds
 function kobRoll(k, qq) { const p = qq != null ? (qq < 0.08 ? 0.5 : qq < 0.16 ? 0.15 : 0.003) : 0.006 * RULES.disc(k ? k.a.kac : 65); return R() < p; }
 // a return that is not played out (instant games): now and then a block in the back or a hold on it, 10 yards back from where it ended
 function simRetFoul(recv, kicker, yl) {
   if (G.noFlags === true || G.noFlags === 'live' || R() > 0.07 * (G.penK || 1)) return yl; const blk = stUnit(recv, 10, new Set(), false), p = blk.length ? pick(blk) : null, f = { code: R() < 0.65 ? 'IBB' : 'RH', by: recv, pid: p ? p.id : null };
   let yds = 10; if (yds > yl / 2) yds = yl / 2; countFoul(f, yds, 'accepted'); return Math.max(1, yl - yds);
 }
-function kickOOB(kicker) {
-  const recv = opp(kicker), k = kickerOf(kicker, 'K'), f = { code: 'KOB', by: kicker, pid: k ? k.id : null }; G.retPlay = null; G.fouls = [];
-  countFoul(f, 5, 'accepted'); G.pbp.push(`${qTxt(G.q)} ${clockTxt(G.clock)} ${TM(kicker).abbr} kickoff out of bounds: ${TM(recv).abbr} ball at the 40`);
-  const sx = R() < 0.5 ? -1 : 1, fin = () => { if (!G) return; throwFlag(sx * (FIELD.halfW - 0.5), 35 * YDm + 52 * YDm); refCall(f, { yds: 0, text: `${TM(recv).abbr} ball at the 40` }, 'accepted'); after(2800, () => setPossession(recv, 40, 'kick')); };
-  kickoffVisual(kicker, 52, fin, sx * (FIELD.halfW + 3));
+// a kickoff out of bounds, or one that comes down short of the landing zone (6-2-4): the receiving team's ball 25 yards from the kick
+// (the 40 on a kickoff from the 35; the 50 on a safety kick, 30 yards), or where it came down if that is better
+function kickOOB(kicker, free, from, landYd) {
+  const recv = opp(kicker), k = kickerOf(kicker, 'K'), short = landYd != null, f = { code: short ? 'KLZ' : 'KOB', by: kicker, pid: k ? k.id : null }; G.retPlay = null; G.fouls = [];
+  from = from != null ? from : (free ? RULES.KO.safety : RULES.KO.from); const yl = RULES.koShort(from, free, short ? landYd : null), at = yl === 50 ? 'the 50' : `the ${yl > 50 ? 100 - yl : yl}`;
+  countFoul(f, 0, 'accepted'); G.pbp.push(`${qTxt(G.q)} ${clockTxt(G.clock)} ${TM(kicker).abbr} ${short ? 'kickoff short of the landing zone' : 'kickoff out of bounds'}: ${TM(recv).abbr} ball at ${at}`);
+  const sx = R() < 0.5 ? -1 : 1, fin = () => { if (!G) return; throwFlag(short ? 0 : sx * (FIELD.halfW - 0.5), (100 - yl) * YDm); refCall(f, { yds: 0, text: `${TM(recv).abbr} ball at ${at}` }, 'accepted'); after(2800, () => setPossession(recv, yl, 'kick')); };
+  if (short) kickoffVisual(kicker, Math.max(10, 100 - from - landYd), fin); else kickoffVisual(kicker, 52, fin, sx * (FIELD.halfW + 3));
 }
+const kickShort = (kicker, free, from, landYd) => kickOOB(kicker, free, from, landYd);
 function setPossession(tid, yl, why) {
   if (G.drive) closeDrive(why || 'Turnover');
+  if (G.ot && RULES.otPoss(G.ot, tid, G.score) === 'over') return gameOver(300);      // overtime: both teams have had the ball and one of them leads (16-3-b)
   G.poss = tid; G.yl = clamp(yl, 1, 99); G.down = 1; G.togo = Math.min(10, 100 - G.yl); G.ballX = 0; G.fat = {};
   G.drive = { tid, startYl: Math.round(G.yl), plays: 0, yds: 0, q: G.q, clock: Math.round(G.clock), result: '' };
   if (G.auto && G.auto.kind === 'drive' && G.poss !== G.auto.tid) endAuto('Drive over: back to you');
   nextSnap();
 }
 function closeDrive(result) { const d = G.drive; if (!d) return; d.result = result; G.drives.push({ tid: d.tid, start: d.startYl, plays: d.plays, yds: Math.round(d.yds), q: d.q, result, pen: d.pen || 0, penY: d.penY || 0, dpen: d.dpen || 0, dpenY: d.dpenY || 0 }); G.drive = null; }
+function gameOver(ms) { G.over = true; closeDrive('End of game'); G.pat = null; after(ms || 1800, finish); }
 function score(tid, pts, why, td) {
   G.score[tid] += pts; G.pbp.push(`${qTxt(G.q)} ${clockTxt(G.clock)} — ${TM(tid).abbr} ${why} (${TM(G.aid).abbr} ${G.score[G.aid]}, ${TM(G.hid).abbr} ${G.score[G.hid]})`);
   if (isU(tid) && G.mode === 'play') buzz(60);
-  if (G.q >= 5) { G.over = true; closeDrive(why); return after(1800, finish); }
-  if (td) { closeDrive('TD'); G.pat = { tid }; G.kickNext = tid; after(1500, nextSnap); return; }
+  if (G.ot && RULES.otScore(G.ot, tid, td ? 'td' : 'fg', G.score) === 'over') { closeDrive(why); return gameOver(1800); }      // overtime (Rule 16): that score settles it
+  if (td) { closeDrive('TD'); G.kickNext = tid;
+    // 4-8-2-c: a touchdown as time runs out in the 4th quarter: no try when it cannot change the result
+    if (!G.ot && G.q === 4 && G.clock <= 0 && !RULES.tryMatters(G.score[tid] - G.score[opp(tid)])) { G.pbp.push(`${qTxt(G.q)} 0:00 — No try: it would not change the result`); after(1500, nextSnap); return; }
+    G.pat = { tid }; after(1500, nextSnap); return; }
   G.kickNext = tid; after(1600, nextSnap);
 }
+// a safety: two points, and the team scored upon free-kicks from its 20 (11-5-2). True when it ends the game (overtime).
+function safetyPts(tid, on) {
+  G.score[tid] += 2; closeDrive('Safety'); G.pbp.push(`${qTxt(G.q)} ${clockTxt(G.clock)} — ${TM(tid).abbr} safety (${TM(G.aid).abbr} ${G.score[G.aid]}, ${TM(G.hid).abbr} ${G.score[G.hid]})`);
+  if (G.ot && RULES.otScore(G.ot, tid, 'safety', G.score) === 'over') { gameOver(2000); return true; }
+  G.kickNext = on; G.freeKick = true; return false;
+}
+function awardSafety(tid, on) { if (!G) return; banner('SAFETY', `${TM(tid).name} +2`, isU(tid) ? 'good' : 'bad', 2000); if (!safetyPts(tid, on)) after(2100, nextSnap); }
 function nextSnap() {
   if (!G || G.over) return;
   if (typeof BCAST !== 'undefined' && BCAST.next(G, nextSnap)) return;      // broadcast: win probability, drive and score cards (may hold for a card, then calls nextSnap)
   if (G.daily && gmDailyCheck()) return;      // the daily drive ends with its drive
   G.userSide = null; actsFor('none');
   if (G.pat) return patStage();
-  if (G.clock <= 0) return endQuarter();
-  if (G.kickNext != null) { const k = G.kickNext, fr = G.freeKick; G.kickNext = null; return doKickoff(k, fr); }
-  if ((G.q === 2 || G.q === 4) && !G.warned[G.q] && G.clock > G.WARN && G.clock - G.runoff <= G.WARN) {
+  if (G.clock <= 0 && !G.untimed) return endQuarter();      // an untimed down (4-8-2): the half is extended for one more snap
+  if (G.kickNext != null) { const k = G.kickNext, fr = G.freeKick; G.kickNext = null; G.untimed = false; return doKickoff(k, fr); }
+  if (warnNow() && !G.warned[G.q] && G.clock > G.WARN && G.clock - G.runoff <= G.WARN) {
     G.clock = G.WARN; G.runoff = 0; G.warned[G.q] = true; banner('TWO-MINUTE WARNING', '', '', 1700); return after(1700, nextSnap); }
   if (!G.toChecked) { G.toChecked = true; if (cpuTimeout()) return after(1300, nextSnap); }
   const off = G.poss;
   if (gmSnap(off)) return;      // auto-side bookkeeping, the CPU's no-huddle and spikes
-  if (G.down === 4 && (!userCalls(off) || G.sim)) { const d = has('cpuFourth') ? LG.cpuFourth(off, ctxFor(off, 'O')) : (G.yl > 62 ? 'fg' : 'punt'); if (d === 'punt' && G.yl < 72) return cpuFake(off, 'punt') ? fakePlay('punt', off) : punt(off); if (d === 'fg' && G.yl >= 52) return cpuFake(off, 'fg') ? fakePlay('fg', off) : fieldGoal(off); }
+  if (G.down === 4 && (!userCalls(off) || G.sim)) { let d = has('cpuFourth') ? LG.cpuFourth(off, ctxFor(off, 'O')) : (G.yl > 62 ? 'fg' : 'punt'); d = RULES.otFourth(G.ot, off, G.score, d) || d;
+    if (d === 'punt' && G.yl < 72) return cpuFake(off, 'punt') ? fakePlay('punt', off) : punt(off); if (d === 'fg' && G.yl >= 52) return cpuFake(off, 'fg') ? fakePlay('fg', off) : fieldGoal(off); }
   if (G.sim) return after(0, simPlay);
   if (G.mode === 'play') return showSheet(isU(off) ? 'O' : 'D');
   autoCalls();
 }
+// overtime (Rule 16): a toss, a kickoff, and both teams get the ball. Regular season: one period of 10:00 (two thirds of a quarter here),
+// two timeouts each, a tie if still tied. Playoffs: 15-minute periods until somebody wins, three timeouts a half, a kickoff to start
+// OT3 (the team that kicked off in OT1 receives) and a new toss after OT4.
+function startOT() {
+  closeDrive('End of regulation'); G.q = 5; G.clock = G.playoffs ? G.qlen : G.tim.OT; G.to[G.hid] = G.to[G.aid] = G.playoffs ? 3 : 2; G.kickNext = null; G.pat = null; G.untimed = false;
+  const recv = R() < 0.5 ? G.hid : G.aid; G.ot = RULES.otNew(recv, opp(recv));
+  banner('OVERTIME', `${TM(recv).name} receive · both teams get the ball`, 'good', 2600); G.pbp.push(`OT ${clockTxt(G.clock)} — Overtime: ${TM(recv).abbr} win the toss and receive`);
+  return after(2600, () => doKickoff(opp(recv)));
+}
 function endQuarter() {
-  const q = G.q; G.runoff = 0; G.toChecked = false; if (G.rot) LG.rotRest(G.rot, q === 2 ? 'half' : 'quarter');
+  const q = G.q; G.runoff = 0; G.toChecked = false; G.untimed = false; G.koAdj = null; if (G.rot) LG.rotRest(G.rot, q === 2 ? 'half' : 'quarter');
   if (G.auto && G.auto.kind === 'drive' && (q === 2 || q >= 4)) endAuto('End of the half: back to you');
   if (q === 2) { closeDrive('End of half'); G.q = 3; G.clock = G.qlen; G.to[G.hid] = G.to[G.aid] = 3; G.kickNext = G.recvFirst; G.freeKick = false; banner('HALFTIME', `${TM(G.aid).abbr} ${G.score[G.aid]} — ${TM(G.hid).abbr} ${G.score[G.hid]}`, '', 2600); return after(2600, () => (typeof RPLY !== 'undefined' ? RPLY.half(nextSnap) : nextSnap())); }
   if (q === 1 || q === 3) { G.q++; G.clock = G.qlen; banner(`END OF ${qTxt(q)}`, '', '', 1300); return after(1300, nextSnap); }
   const tie = G.score[G.hid] === G.score[G.aid];
-  if (tie && (q === 4 || G.playoffs)) { closeDrive('End of regulation'); G.q++; G.clock = G.qlen; G.to[G.hid] = G.to[G.aid] = 2; G.kickNext = null; G.pat = null;
-    const recv = R() < 0.5 ? G.hid : G.aid; banner('OVERTIME', `Next score wins · ${TM(recv).name} receive`, 'good', 2600); return after(2600, () => doKickoff(opp(recv))); }
+  if (q === 4 && tie) return startOT();
+  if (q >= 5 && G.playoffs) {      // playoff overtime goes on (16-4-d)
+    G.q++; G.clock = G.qlen; const k = RULES.qLike(G.q, true); banner(`END OF ${qTxt(q)}`, '', '', 1300);
+    if (k === 1 || k === 3) { closeDrive('End of period'); G.to[G.hid] = G.to[G.aid] = 3; G.freeKick = false; G.pat = null;
+      const recv = k === 3 ? G.ot.B : (R() < 0.5 ? G.hid : G.aid); return after(1300, () => doKickoff(opp(recv))); }
+    return after(1300, nextSnap);
+  }
   closeDrive('End of game'); G.over = true; banner('FINAL', `${TM(G.aid).abbr} ${G.score[G.aid]} — ${TM(G.hid).abbr} ${G.score[G.hid]}`, '', 2200); after(2200, finish);
 }
 function cpuTimeout() {
@@ -281,7 +325,7 @@ function autoCalls() {
 function startPlay(op, dp, flip, custom) {
   hideSheet(); closeOverlay();
   if (G.runoff > 0 && G.clock - G.runoff <= 0 && !G.pat) { G.clock = 0; G.runoff = 0; banner('CLOCK RUNS OUT', '', '', 1300); return after(1300, nextSnap); }
-  G.wasRunning = G.runoff > 0; G.clock = Math.max(0, G.clock - G.runoff); G.runoff = 0; G.toChecked = false;
+  G.wasRunning = G.runoff > 0; G.clock = Math.max(0, G.clock - G.runoff); G.runoff = 0; G.toChecked = false; G.untimed = false;
   const off = G.poss, def = opp(off), opts = custom || buildOpts(op, dp, flip); G.fakeKind = null;
   G.noise = crowdNoise(off); if (G.noise > 0) opts.off.bonus = (opts.off.bonus || 0) - G.noise * 0.9;     // a loud building: the road line works on a silent count
   applyConditions(opts, off); G.fouls = []; G.fev = 0; G.flagUp = false; G.pre = preRoll(opts); if (glOk && R3D.flag) R3D.flag(null);
@@ -330,7 +374,7 @@ function simPlay(fake) {
   if (!G || G.over) return;
   const off = G.poss, def = opp(off), O = fake && fake.op ? { play: fake.op } : callFor(off, 'O'), D = fake && fake.dp ? { play: fake.dp } : callFor(def, 'D', O.play.form);
   if (G.runoff > 0 && G.clock - G.runoff <= 0 && !G.pat) { G.clock = 0; G.runoff = 0; return nextSnap(); }
-  G.wasRunning = G.runoff > 0; G.clock = Math.max(0, G.clock - G.runoff); G.runoff = 0; G.toChecked = false;
+  G.wasRunning = G.runoff > 0; G.clock = Math.max(0, G.clock - G.runoff); G.runoff = 0; G.toChecked = false; G.untimed = false;
   const opts = fake && fake.opts ? fake.opts : buildOpts(O.play, D.play, R() < 0.5); opts.userSide = null;
   G.noise = crowdNoise(off); if (G.noise > 0) opts.off.bonus = (opts.off.bonus || 0) - G.noise * 0.9; applyConditions(opts, off); G.fouls = []; G.fev = 0;
   G.cur = { op: O.play, dp: D.play, off, def, yl0: G.yl, down0: G.down, togo0: G.togo, clock0: G.clock, lists: [opts.off.list, opts.def.list] };
@@ -358,21 +402,43 @@ function processResult(res, info) {
   rollInjury(res);
   if (!two) G.clock = Math.max(0, G.clock - (res.t || 0));
   let stop = !!res.clockStop, warn = false;
-  if ((G.q === 2 || G.q === 4) && !G.warned[G.q] && clock0 > G.WARN && G.clock <= G.WARN) { G.warned[G.q] = true; warn = true; stop = true; }
+  if (warnNow() && !G.warned[G.q] && clock0 > G.WARN && G.clock <= G.WARN) { G.warned[G.q] = true; warn = true; stop = true; }
   if (G.drive) { G.drive.plays++; }
   const pbp = t => G.pbp.push(`${qTxt(G.q)} ${clockTxt(clock0)} ${TM(off).abbr} ${ord(G.cur.down0)}&${Math.max(1, Math.round(togo0))} at ${spotTxt(yl0, off)}: ${t}`);
   const good = v => (v ? (uOff ? 'good' : 'bad') : (uOff ? 'bad' : 'good'));
   G.ballX = clamp(info.lastX != null ? info.lastX : G.ballX, -FIELD.hashX, FIELD.hashX);
   G.runoff = 0;
   // ---- two-point try
-  if (two) { const ok = res.td && !res.turnover; pbp(`Two-point try: ${desc}`); G.pat = null; if (ok) { G.score[off] += 2; banner('TWO-POINT GOOD', TM(off).name, good(true), 1800); } else banner('NO GOOD', 'Two-point try fails', good(false), 1700); G.ballX = 0; return 1900; }
+  // the try (11-3-2): two points for a touchdown by either team, so a defense that takes it back the other way scores two
+  if (two) { const ok = res.td && !res.turnover, back = res.turnover === 'int' && res.defTD; pbp(`Two-point try: ${desc}`); G.pat = null;
+    if (ok) { G.score[off] += 2; banner('TWO-POINT GOOD', TM(off).name, good(true), 1800); }
+    else if (back) { G.score[def] += 2; G.pbp.push(`${qTxt(G.q)} ${clockTxt(G.clock)} — ${TM(def).abbr} defensive two-point return (${TM(G.aid).abbr} ${G.score[G.aid]}, ${TM(G.hid).abbr} ${G.score[G.hid]})`); banner('TAKEN BACK FOR TWO!', `${TM(def).name} +2`, good(false), 2000); }
+    else banner('NO GOOD', 'Two-point try fails', good(false), 1700);
+    G.ballX = 0; if (G.ot && RULES.otTry(G.ot, off, G.score) === 'over') { gameOver(2000); return -1; } return 1900; }
   pbp(desc);
-  const spot = res.spotZ / YDm;
+  let spot = res.spotZ / YDm;
   if (res.turnover === 'int') {
     G.ts[off].to++;
     if (res.defTD) { banner('PICK SIX!', `${pnm(res.carrier)} takes it back`, good(false), 2400); closeDrive('INT'); G.poss = def; after(2300, () => score(def, 6, 'Interception return TD', true)); return -1; }
-    let nyl = 100 - spot; if (nyl < 1) nyl = 20;
+    let nyl = 100 - spot;
+    if (nyl < 1) {      // down in his own end zone: a touchback if he caught it there; caught near the goal line and carried in by his momentum,
+      const cy = res.airYds != null ? 100 - (yl0 + res.airYds) : 0;      // the ball comes out to the catch; caught out in the field and run back in: a safety (11-5-1)
+      if (cy >= 5) { banner('INTERCEPTED', `${pnm(res.carrier)} picks it off, then is caught in his end zone`, good(true), 2000); closeDrive('INT'); after(2000, () => awardSafety(off, def)); return -1; }
+      nyl = cy >= 1 ? Math.max(1, Math.round(cy)) : 20;
+    }
     banner('INTERCEPTED', `${pnm(res.carrier)} picks it off`, good(false), 2000); closeDrive('INT'); after(2000, () => setPossession(def, nyl, 'INT')); return -1;
+  }
+  // fumbles the offense keeps (8-7-3..6): out of bounds going forward, back to the spot of the fumble; out the back of the other end zone,
+  // their touchback; on 4th down or after the two-minute warning only the man who fumbled may advance it (a teammate's recovery is
+  // spotted where it was fumbled, or where he recovered it if that is farther back); recovered in the other end zone: a touchdown; in
+  // his own end zone: a safety
+  if (res.fumbler != null && (res.type === 'fumbleKept' || res.fumbleOOB)) {
+    const fz = res.fumbleZ != null ? res.fumbleZ / YDm : spot, late = (warnNow() && G.warned[G.q] && clock0 <= G.WARN) || G.cur.down0 === 4;
+    if (res.fumbleOOB && spot >= 100) { G.ts[off].to++; banner('FUMBLE — TOUCHBACK', 'Out of the end zone: their ball', good(false), 2200); closeDrive('Fumble'); after(2200, () => setPossession(def, 20, 'Fumble')); return -1; }
+    if (spot <= 0) { banner('SAFETY', 'The fumble ends up in his own end zone', good(false), 2200); after(2200, () => awardSafety(def, off)); return -1; }
+    if (res.fumbleOOB) spot = Math.min(spot, Math.max(fz, 0.5));
+    else if (late && res.carrier !== res.fumbler) spot = Math.min(spot, fz);
+    else if (spot >= 100) { G.yl = 100; banner('TOUCHDOWN', `${pnm(res.carrier)} falls on it in the end zone`, good(true) === 'good' ? 'td' : 'bad', 2600); after(2400, () => score(off, 6, 'Fumble recovery TD', true)); return -1; }
   }
   if (res.type === 'fumbleLost') {
     G.ts[off].to++;
@@ -380,7 +446,7 @@ function processResult(res, info) {
     let nyl = 100 - spot; if (nyl <= 0.5) nyl = 20;
     banner('FUMBLE', `Recovered by ${pnm(res.recPid)}`, good(false), 2000); closeDrive('Fumble'); after(2000, () => setPossession(def, nyl, 'Fumble')); return -1;
   }
-  if (res.safety) { G.score[def] += 2; banner('SAFETY', `${TM(def).name} +2`, good(false), 2200); closeDrive('Safety'); G.pbp.push(`${TM(def).abbr} safety`); if (G.q >= 5) { G.over = true; after(2000, finish); return -1; } G.kickNext = off; G.freeKick = true; return 2300; }
+  if (res.safety) { banner('SAFETY', `${TM(def).name} +2`, good(false), 2200); return safetyPts(def, off) ? -1 : 2300; }
   if (res.td) { G.yl = 100; if (G.drive) G.drive.yds += 100 - yl0; banner('TOUCHDOWN', `${pnm(res.carrier)} · ${TM(off).name}`, good(true) === 'good' ? 'td' : 'bad', 2600); buzz(uOff ? 120 : 30); after(2400, () => score(off, 6, desc, true)); return -1; }
   if (res.type === 'inc') { G.down++; stop = true; banner('INCOMPLETE', res.text || '', '', 1300); }
   else {
@@ -390,7 +456,7 @@ function processResult(res, info) {
   }
   if (G.down > 4) { banner('TURNOVER ON DOWNS', `${TM(def).name} take over`, good(false), 2000); const ny = 100 - G.yl; closeDrive('Downs'); after(2000, () => setPossession(def, ny, 'Downs')); return -1; }
   G.runoff = stop ? 0 : G.RUN * (0.85 + R() * 0.3);
-  if (res.type === 'oob' && !warn && !((G.q === 2 && G.clock <= G.WARN) || (G.q >= 4 && G.clock <= G.qlen / 3))) G.runoff = G.RUN * 0.5;     // the clock starts again when the ball is spotted
+  if (res.type === 'oob' && !warn && !lateNow()) G.runoff = G.RUN * 0.5;     // out of bounds: the clock starts again when the ball is spotted, except late in a half (4-3-2-a: on the snap)
   if (warn) after(1500, () => banner('TWO-MINUTE WARNING', '', '', 1500));
   return warn ? 3000 : 1650;
 }
@@ -508,7 +574,7 @@ function retPlay(kind, kicker, landYd, landX, hang, fromYd, wait) {
   applyConditions(opts, recv); G.fouls = []; G.fev = 0; G.flagUp = false; if (glOk && R3D.flag) R3D.flag(null);
   let pl; try { pl = new PHYS.Play(opts); } catch (e) { console.error(e); return false; }
   G.cur = { op: opts.op, dp: opts.dp, off: recv, def: kicker, yl0: G.yl, down0: 1, togo0: 10, clock0: G.clock, lists: [off, def] };
-  G.retPlay = { kind, kicker, recv, landYd, hang }; G.userSide = userSide; G.play = pl; acc = 0; hideSheet(); closeOverlay();
+  G.retPlay = { kind, kicker, recv, landYd, hang, from: fromYd }; G.userSide = userSide; G.play = pl; acc = 0; hideSheet(); closeOverlay();
   if (glOk) { R3D.setPlayers(pl, u => TM(u === 'O' ? recv : kicker), u => G.kits[u === 'O' ? recv : kicker] || {}); G.camMode = 'O';
     G.fieldArgs = [TM(recv), TM(kicker), G.H, -60, -60, false]; R3D.setField(...G.fieldArgs, camView()); R3D.overlay(null); R3D.snapCamera(pl, { camMode: 'O' }); flash(); }
   G.stage = wait ? 'kick' : 'live'; G.preT = G.time; el.say.classList.remove('show');
@@ -517,7 +583,7 @@ function retPlay(kind, kicker, landYd, landX, hang, fromYd, wait) {
 }
 function retWhistle(pl) {
   const R = G.retPlay, res = pl.result; G.retPlay = null; G.stage = 'dead'; actsFor('none'); R3D.overlay(null);
-  if (!R || !res) { const r2 = R || {}; return after(800, () => setPossession(r2.recv != null ? r2.recv : opp(G.poss), 25, 'kick')); }
+  if (!R || !res) { const r2 = R || {}; return after(800, () => setPossession(r2.recv != null ? r2.recv : opp(G.poss), r2.kind === 'punt' ? 20 : RULES.KO.from, 'kick')); }
   const { kind, kicker, recv } = R, spot = res.spotZ / YDm, who = pnm(res.carrier);
   flagWatch(pl); if (typeof RPLY !== 'undefined') RPLY.ret(pl, res, R);
   for (const pid in (res.stats || {})) { const st = res.stats[pid]; for (const k of KEEP) if (st[k]) addSt(pid, k, st[k]); }
@@ -535,7 +601,12 @@ function retWhistle(pl) {
   if (res.td) { banner(`${k} RETURN TD!`, `${who} takes it the distance`, u ? 'td' : 'bad', 2600); buzz(u ? 120 : 30); G.poss = recv; return after(2400, () => score(recv, 6, `${kind === 'punt' ? 'Punt' : 'Kick'} return TD`, true)); }
   if (res.type === 'downed') { if (spot <= 0.5) { banner('TOUCHBACK', `${TM(recv).name} start at the 20`, '', 1500); return after(1500, () => setPossession(recv, 20, 'Punt')); } const y = clamp(Math.round(spot), 1, 99); banner(`DOWNED AT THE ${y}`, 'He let it bounce', isU(kicker) ? 'good' : '', 1600); return after(1600, () => setPossession(recv, y, 'Punt')); }
   if (res.type === 'fair') { const y = clamp(Math.round(spot), 1, 99); banner('FAIR CATCH', `${who} at the ${y > 50 ? 100 - y : y}`, '', 1500); return after(1500, () => setPossession(recv, y, 'Punt')); }
-  if (spot <= 0.5) { banner('TOUCHBACK', `${TM(recv).name} start at the ${kind === 'punt' ? 20 : 25}`, '', 1500); return after(1500, () => setPossession(recv, kind === 'punt' ? 20 : 25, 'kick')); }
+  if (spot <= 0.5) {      // dead in his own end zone: a touchback when the kick put it there (11-6), a safety when he carried it back in (11-5-1-b)
+    const ly = R.special === 'squib' ? 0 : R.landYd != null ? R.landYd : 0;
+    if (ly >= 2) { banner('SAFETY', `${who} is caught in the end zone`, u ? 'bad' : 'good', 2200); G.pbp.push(`${TM(kicker).abbr} safety: the return man taken down in his end zone`); return after(2200, () => awardSafety(kicker, recv)); }
+    if (ly > 0) { const y = Math.max(1, Math.round(ly)); banner(`DOWN AT THE ${y}`, 'His momentum carried him in: the ball comes out to the catch', '', 1600); return after(1600, () => setPossession(recv, y, 'kick')); }      // 11-5-1 Exc. 2
+    const tb = kind === 'punt' ? 20 : RULES.koTouchback(R.from != null ? R.from : RULES.KO.from, R.special === 'squib' ? 5 : ly);
+    banner('TOUCHBACK', `${TM(recv).name} start at the ${tb}`, '', 1500); return after(1500, () => setPossession(recv, tb, kind === 'punt' ? 'Punt' : 'kick')); }
   const y = clamp(Math.round(spot), 1, 99), ry = Math.max(0, Math.round(spot - R.landYd)), big = ry >= 30;
   banner(big ? `${ry}-YARD RETURN` : `RETURN TO THE ${y > 50 ? 100 - y : y}`, `${who}${big ? '' : ' · ' + ry + ' yd return'}`, big ? (u ? 'good' : 'bad') : '', 1500);
   after(1500, () => setPossession(recv, y, kind === 'punt' ? 'Punt' : 'kick'));
@@ -558,7 +629,7 @@ function clockOut() { if (G.runoff > 0 && G.clock - G.runoff <= 0 && !G.pat) { G
 function punt(tid, pq) {
   if (pq == null) gmKick(tid);
   if (pq == null && clockOut()) return;
-  G.stage = 'kick'; G.toChecked = false; G.clock = Math.max(0, G.clock - G.runoff); G.runoff = 0; const recv = opp(tid), pp = kickerOf(tid, 'P'), kp = pp ? pp.a.kpw : 65;
+  G.stage = 'kick'; G.toChecked = false; G.untimed = false; G.clock = Math.max(0, G.clock - G.runoff); G.runoff = 0; const recv = opp(tid), pp = kickerOf(tid, 'P'), kp = pp ? pp.a.kpw : 65;
   const visual = glOk && !G.sim && G.mode !== 'instant';
   if (visual && pq == null && userCalls(tid)) { if (retPlay('punt', tid, 40, 0, 4.2, 100 - G.yl, true)) return kickPower('punt', pp, qq => punt(tid, qq)); return kickPower('punt', pp, qq => punt(tid, qq)); }
   const dist = Math.round(clamp(41 + (kp - 70) * 0.25 + (pq != null ? (pq - 0.6) * 14 + gauss() * 2 : gauss() * 5.5) + RULES.kickYds(kickWx(tid)), 22, 70)), land = G.yl + dist; G.clock = Math.max(0, G.clock - (visual ? 1 : 6));
@@ -580,7 +651,7 @@ function punt(tid, pq) {
 }
 function fieldGoal(tid, quality, aimR) {
   if (quality == null && clockOut()) return;
-  G.stage = 'kick'; G.toChecked = false; G.clock = Math.max(0, G.clock - G.runoff); G.runoff = 0;
+  G.stage = 'kick'; G.toChecked = false; G.untimed = false; G.clock = Math.max(0, G.clock - G.runoff); G.runoff = 0;
   const fg = fgOdds(tid, G.yl), k = kickerOf(tid, 'K');
   if (quality == null && userCalls(tid) && !G.sim) { if (glOk && G.mode !== 'instant') return kickAim('fg', tid, fg, k, r => fieldGoal(tid, 1, r)); return kickMeter(fg, q2 => fieldGoal(tid, q2), k); }
   const p = quality == null ? fg.p : clamp(fg.p + (quality - 0.7) * 0.5, 0.02, 0.995), good = aimR ? aimR.good : R() < p, dist = fg.d;
@@ -602,6 +673,7 @@ function kickXP(tid, aimR) {
   kickVisual('xp', tid, { dist: 33, good, miss: good ? null : aimR ? aimR.miss : pick(['wide left', 'wide right']), end: aimR && aimR.end }, () => {
     if (good) G.score[tid] += 1;
     banner(good ? 'EXTRA POINT GOOD' : 'EXTRA POINT NO GOOD', `${TM(G.aid).abbr} ${G.score[G.aid]} — ${TM(G.hid).abbr} ${G.score[G.hid]}`, good === isU(tid) ? 'good' : 'bad', 1500);
+    if (G.ot && RULES.otTry(G.ot, tid, G.score) === 'over') return gameOver(1500);   // 16-1: second possession TD + try decides it
     after(1500, nextSnap);
   });
 }
@@ -609,7 +681,7 @@ function cpuGoFor2(tid) { const d = G.score[tid] - G.score[opp(tid)]; return G.q
 function patStage() {
   const t = G.pat.tid;
   if (G.pat.two) return; // in progress
-  if (G.sim) return kickXP(t);
+  if (G.sim) return cpuGoFor2(t) ? startTwo(t) : kickXP(t);   // same try chart as the fast sim (11-3)
   if (userCalls(t)) return showSheet('PAT');
   if (!cpuGoFor2(t)) return kickXP(t);
   startTwo(t);
@@ -621,10 +693,11 @@ function startTwo(t) {
   autoCalls();
 }
 function kneel() { const yl = G.yl; if (clockOut()) return;
-  const warn = (G.q === 2 || G.q === 4) && !G.warned[G.q] && G.clock > G.WARN && G.clock - G.runoff - 1.5 <= G.WARN;      // the two-minute warning stops a kneel too
+  G.untimed = false;
+  const warn = warnNow() && !G.warned[G.q] && G.clock > G.WARN && G.clock - G.runoff - 1.5 <= G.WARN;      // the two-minute warning stops a kneel too (4-3-5)
   if (warn) { G.warned[G.q] = true; G.runoff = Math.max(0, G.clock - G.WARN - 1.5); after(1300, () => banner('TWO-MINUTE WARNING', '', '', 1500)); }
   G.clock = Math.max(0, G.clock - G.runoff - 1.5); G.runoff = warn ? 0 : G.RUN * 2.2; G.yl = Math.max(1, G.yl - 1); G.down++; G.togo += yl - G.yl; G.toChecked = false; G.pbp.push(`${TM(G.poss).abbr} QB kneels`); hideSheet(); banner('KNEEL', `${ord(Math.min(4, G.down))} & ${togoTxt()}`, '', 1100); if (G.down > 4) { const ny = 100 - G.yl; closeDrive('Downs'); return after(1200, () => setPossession(opp(G.poss), ny, 'Downs')); } after(1200, nextSnap); }
-function spike() { G.clock = Math.max(0, G.clock - Math.min(G.runoff, 2) - 1); G.runoff = 0; G.down++; G.toChecked = false; G.pbp.push(`${TM(G.poss).abbr} spikes the ball`); hideSheet(); banner('SPIKE', 'Clock stopped', '', 1000); after(1100, nextSnap); }
+function spike() { G.untimed = false; G.clock = Math.max(0, G.clock - Math.min(G.runoff, 2) - 1); G.runoff = 0; G.down++; G.toChecked = false; G.pbp.push(`${TM(G.poss).abbr} spikes the ball`); hideSheet(); banner('SPIKE', 'Clock stopped', '', 1000); after(1100, nextSnap); }
 
 // ------------------------------------------------------------ game day: the weather, the wind, the crowd (src/core/30_venue.js, src/core/40_rules.js)
 function conditions(H, L0) { let w = null; try { if (typeof VENUE !== 'undefined') w = VENUE.today(H, L0, typeof R3D !== 'undefined' ? R3D.venueOverride : null); } catch (e) { console.error(e); } return w || { weather: 'clear', wind: { mph: 0, dir: 0 }, temp: 65, dome: false, tod: 'day' }; }
@@ -752,11 +825,18 @@ function flagWatch(pl) {
   const evs = pl.flagEv, from = G.fev || 0; G.fev = evs.length;
   for (let i = from; i < evs.length; i++) {
     const ev = evs[i]; let code = EV2PEN[ev.k]; if (!code) continue; if (code === 'OH' && ev.pp && !ev.down && R() < 0.08) code = 'IUH';     // (hands to the face)
+    // 8-5: contact on a pass that is clearly uncatchable is not interference (a grab is still defensive holding); 8-4: illegal contact
+    // applies only while the quarterback is in the pocket with the ball
+    if ((ev.k === 'pi' || ev.k === 'opi') && ev.catchable === false) { if (ev.k === 'pi' && ev.grab) code = 'DH'; else continue; }
+    if (ev.k === 'ic' && pl.qbOutT && ev.at >= pl.qbOutT) continue;
     const byO = !!EV_BY_O[ev.k], tid = pl.ret ? (byO ? G.retPlay && G.retPlay.recv : G.retPlay && G.retPlay.kicker) : (byO ? G.cur.off : G.cur.def);
     if (tid == null || G.fouls.length >= 2 || G.fouls.some(f => f.code === code && f.by === tid)) continue;
     if (R() >= RULES.chance(ev, { k: G.penK }) * (G.fouls.some(f => f.by !== tid) ? 0.3 : 1)) continue;     // a flag on both sides (offsetting) is rare
     const pid = byO ? (ev.k === 'push' || ev.k === 'opi' ? ev.r : ev.b != null ? ev.b : ev.q) : ev.d;
-    const f = { code, by: tid, pid, x: ev.x, z: ev.z, spotYl: ev.z / YDm, t: ev.t, at: ev.at, ev: ev.k }; f.what = foulWhat(f, ev); G.fouls.push(f);
+    const f = { code, by: tid, pid, x: ev.x, z: ev.z, spotYl: ev.z / YDm, t: ev.t, at: ev.at, ev: ev.k }; f.what = foulWhat(f, ev);
+    // a hold during a run (or after the catch, a run too) is a running-play foul: three-and-one enforcement (14-3-6); during a pass, the previous spot
+    if ((code === 'OH' || code === 'IUH') && !pl.ret && !ev.pp) f.run = G.cur && G.cur.op && G.cur.op.type === 'run' ? true : pl.catchT != null ? ev.at >= pl.catchT : !pl.thrown && !!pl.scramble;
+    G.fouls.push(f);
     if (!G.sim) throwFlag(ev.x, ev.z);
   }
 }
@@ -777,9 +857,11 @@ function standsOf(res) {
 // the penalty taken: where the ball goes, and its value for the offense
 function acceptOf(f, res, st) {
   const P0 = RULES.PEN[f.code], off = G.poss; let o, mode = 'nullify';
-  if (P0.add && res && st && st.kind === 'td') return { mode: 'stands', ep: st.ep, txt: st.txt, sub: st.sub, o: { yds: 0, text: 'declined (touchdown)' } };
+  // a personal foul by the defense on a touchdown: the score stands and the 15 yards go on the kickoff (14-2-3; the try is left alone)
+  if (P0.add && res && st && st.kind === 'td') return { mode: 'stands', carry: true, ep: st.ep, txt: st.txt, sub: `${st.sub} · 15 yards on the kickoff`, o: { yds: 15, text: 'enforced on the kickoff' } };
   if (P0.add && res && st && (st.kind === 'normal' || (st.kind === 'inc' && G.down < 4))) { const ny = res.type === 'inc' ? G.yl : clamp(res.spotZ / YDm, 0.5, 99.5); o = RULES.enforce({ yl: ny, down: G.down, togo: G.togo }, { code: f.code, endYl: ny }); mode = 'add'; }
-  else o = RULES.enforce({ yl: G.yl, down: G.down, togo: G.togo }, { code: f.code, spotYl: f.spotYl });
+  else { const endYl = res && res.type !== 'inc' && !res.turnover && !res.safety ? clamp(res.spotZ / YDm, 0.5, 99.5) : null;      // the dead-ball spot: three-and-one, a 4th-down run that came up short
+    o = RULES.enforce({ yl: G.yl, down: G.down, togo: G.togo }, { code: f.code, spotYl: f.spotYl, endYl, run: !!f.run }); }
   const ep = o.safety ? RULES.EP_SAFETY : o.downs ? -RULES.ep1(100 - o.yl) : RULES.ep(o.yl, o.down, o.togo);
   return { mode, o, ep, txt: o.safety ? 'Safety' : o.downs ? 'Turnover on downs' : ddAt(o.yl, o.down, o.togo, off), sub: `${RULES.yardsTxt(o, P0)}, ${o.text}${mode === 'add' ? ' (added to the play)' : mode === 'nullify' && res ? ' · no play' : ''}` };
 }
@@ -789,7 +871,11 @@ function judge(res, info) {
   const fouls = G.fouls || []; G.fouls = []; G.flagUp = false;
   if (!fouls.length || !res || (G.pat && G.pat.two)) return processResult(res, info);
   const off = G.poss, def = opp(off), oF = fouls.filter(f => f.by === off), dF = fouls.filter(f => f.by === def);
-  if (oF.length && dF.length) { countFoul(oF[0], 0, 'offset'); countFoul(dF[0], 0, 'offset'); G.pbp.push(`${qTxt(G.q)} ${clockTxt(G.clock)} Offsetting penalties: replay ${ord(G.down)} down`);
+  if (oF.length && dF.length) {
+    const big = RULES.fiveVs15(oF[0], dF[0]);      // 14-5-1 Exc. 1: a 15-yard foul against a plain 5-yard one is not a double foul
+    if (big) { const minor = big === oF[0] ? dF[0] : oF[0], o = RULES.enforce({ yl: G.yl, down: G.down, togo: G.togo }, { code: big.code, spotYl: big.spotYl });
+      countFoul(minor, 0, 'disregarded'); countFoul(big, o.yds, 'accepted'); return noPlay(big, res, info, o, 'accepted'); }
+    countFoul(oF[0], 0, 'offset'); countFoul(dF[0], 0, 'offset'); G.pbp.push(`${qTxt(G.q)} ${clockTxt(G.clock)} Offsetting penalties: replay ${ord(G.down)} down`);
     return noPlay(oF[0], res, info, { yl: G.yl, down: G.down, togo: G.togo, yds: 0, text: `replay ${ord(G.down)} down` }, 'offsetting'); }
   const list = (oF.length ? oF : dF).slice().sort((a, b) => foulRank(b) - foulRank(a)), f = list[0], st = standsOf(res), ac = acceptOf(f, res, st), offended = opp(f.by);
   const gain = (offended === off ? 1 : -1) * (ac.ep - st.ep), rec = ac.mode === 'stands' ? 'dec' : gain >= -0.05 ? 'acc' : 'dec';
@@ -800,11 +886,14 @@ function judge(res, info) {
 }
 function settle(f, res, info, accept, ac, st) {
   const off = G.poss;
+  if (ac.mode === 'stands' && ac.carry) { G.koAdj = { tid: off, yds: 15 }; countFoul(f, 15, 'accepted'); const d = processResult(res, info); after(d < 0 ? 300 : 700, () => refCall(f, ac.o, 'accepted')); return d < 0 ? d : d + 900; }
   if (!accept || ac.mode === 'stands') { countFoul(f, 0, 'declined'); const d = processResult(res, info); after(d < 0 ? 300 : 700, () => refCall(f, null, 'declined')); return d < 0 ? d : d + 900; }
   if (ac.mode === 'add') {      // a personal foul on top of the play: the play counts, then 15 more and a first down
     const fd0 = G.ts[off].fd, y0 = G.yl, d = processResult(res, info), o = ac.o; if (d < 0) return d;
     countFoul(f, o.yds, 'accepted'); G.yl = o.yl; G.down = o.down; G.togo = o.togo; if (G.ts[off].fd === fd0) G.ts[off].fd++; if (G.drive) G.drive.yds += o.yl - y0;
-    G.runoff = 0; after(650, () => refCall(f, o, 'accepted')); return d + 1500;
+    G.runoff = lateNow() || G.runoff <= 0 ? 0 : G.RUN * 0.55;      // 4-3-2-e: as if the foul had not occurred (on the snap late in a half)
+    if (G.clock <= 0 && extendOK('accepted', f)) { G.untimed = true; G.runoff = 0; }      // 4-8-2-a: time ran out on the down
+    after(650, () => refCall(f, o, 'accepted')); return d + 1500;
   }
   countFoul(f, ac.o.yds, 'accepted');
   return noPlay(f, res, info, ac.o, 'accepted');
@@ -814,25 +903,46 @@ function noPlay(f, res, info, o, status) {
   const off = G.poss, def = opp(off), yl0 = G.yl, clock0 = G.clock;
   if (res && info) { for (const lst of info.lists) for (const e of lst) { const pid = e.rp.id; G.snaps[pid] = (G.snaps[pid] || 0) + 1; } if (G.rot) LG.rotSnap(G.rot, info.lists, res, false, G.cur && G.cur.op); rollInjury(res); G.clock = Math.max(0, G.clock - (res.t || 0)); }
   if (G.drive && res) G.drive.plays++;
-  if ((G.q === 2 || G.q === 4) && !G.warned[G.q] && clock0 > G.WARN && G.clock <= G.WARN) { G.warned[G.q] = true; after(2600, () => banner('TWO-MINUTE WARNING', '', '', 1500)); }
+  if (warnNow() && !G.warned[G.q] && clock0 > G.WARN && G.clock <= G.WARN) { G.warned[G.q] = true; after(2600, () => banner('TWO-MINUTE WARNING', '', '', 1500)); }
   G.ballX = G.ballX || 0; G.flagUp = false; actsFor('none');
-  if (o.safety) { G.score[def] += 2; refCall(f, o, status); after(1800, () => banner('SAFETY', `${TM(def).name} +2`, isU(off) ? 'bad' : 'good', 2000)); closeDrive('Safety'); G.pbp.push(`${TM(def).abbr} safety (penalty in the end zone)`); if (G.q >= 5) { G.over = true; after(3600, finish); return -1; } G.kickNext = off; G.freeKick = true; return 4000; }
+  if (o.safety) { refCall(f, o, status); after(1800, () => banner('SAFETY', `${TM(def).name} +2`, isU(off) ? 'bad' : 'good', 2000)); G.pbp.push(`${TM(def).abbr} safety (penalty in the end zone)`); return safetyPts(def, off) ? -1 : 4000; }
   if (o.downs) { refCall(f, o, status); const ny = 100 - o.yl; closeDrive('Downs'); after(2800, () => setPossession(def, ny, 'Downs')); return -1; }
   if (G.drive) G.drive.yds += o.yl - yl0;
   G.yl = o.yl; G.down = o.down; G.togo = o.togo; if (o.first) G.ts[off].fd++;
-  // the clock stops for the flag and starts again on the ready signal, except inside the two-minute warning
-  const late = (G.q === 2 || G.q >= 4) && G.clock <= G.WARN;
-  G.runoff = late || (res && res.clockStop) || !G.wasRunning ? 0 : G.RUN * 0.55;
-  // 10-second runoff: a foul by the offense with the clock running in the last minute of a half
-  if (status === 'accepted' && f.by === off && (G.q === 2 || G.q === 4) && G.clock <= G.WARN * 0.5 && G.wasRunning && !(res && res.clockStop)) { const r10 = Math.max(1, G.RUN * 0.26); G.clock = Math.max(0, G.clock - r10); G.runoff = 0; G.pbp.push(`${qTxt(G.q)} 10-second runoff`); after(2700, () => tick('10-second runoff')); }
+  const preO = !res && f.by === off, post2 = warnNow() && G.clock <= G.WARN, sd = G.score[off] - G.score[def];
+  // the clock (4-3-2-e): it starts as if the foul had not occurred (on the ready signal when it was running), except on the snap after the
+  // two-minute warning of the 1st half, inside the last five minutes of the 2nd half, and after a pre-snap foul by the offense in the 4th
+  // quarter or regular-season overtime
+  G.runoff = (res && res.clockStop) || !G.wasRunning ? 0 : G.RUN * 0.55;
+  if (lateNow() || (preO && (G.q === 4 || (G.q >= 5 && !G.playoffs)))) G.runoff = 0;
+  // no saving time by fouling after the two-minute warning (4-7-1). The offense (a false start or delay with the clock running, or
+  // intentional grounding): 10 seconds come off, then the clock starts on the ready signal; it may take a timeout instead, and the
+  // defense may turn the runoff down. The defense (encroachment and the like with the clock running): the clock starts on the ready
+  // signal unless the offense wants it on the snap.
+  const half1 = RULES.qLike(G.q, G.playoffs) === 2, wantT = half1 || sd <= 0;      // does the offense want the time?
+  if (status === 'accepted' && post2 && f.by === off && RULES.CONSERVE[f.code] && (f.code === 'IG' || G.wasRunning)) {
+    const r10 = G.tim.R10;
+    if (!half1 && sd > 0) G.pbp.push(`${qTxt(G.q)} ${TM(def).abbr} decline the 10-second runoff`);      // the defense is behind: it wants the time
+    else if (G.to[off] > 0 && wantT && (sd < 0 || G.clock - r10 <= 0)) { callTimeout(off); G.pbp.push(`${qTxt(G.q)} ${TM(off).abbr} take a timeout instead of the 10-second runoff`); }
+    else { G.clock = Math.max(0, G.clock - r10); G.runoff = G.clock > 0 ? G.RUN * 0.55 : 0; G.pbp.push(`${qTxt(G.q)} ${clockTxt(G.clock)} 10-second runoff`); after(2700, () => tick('10-second runoff')); }
+  } else if (status === 'accepted' && post2 && !res && f.by === def && G.wasRunning) G.runoff = wantT ? 0 : G.RUN * 0.55;
+  // the period is extended for an untimed down (4-8-2) when time ran out during the down and the defense fouled (the offense may take
+  // it: here unless it leads late in the game) or both teams did at the end of a half; a pre-snap foul at 0:00 is one on an untimed down
+  if (G.clock <= 0 && (!res || extendOK(status, f))) { G.untimed = true; G.runoff = 0; if (res) { G.pbp.push(`${qTxt(G.q)} 0:00 — The period is extended for an untimed down`); after(2700, () => tick('Untimed down')); } }
   refCall(f, o, status);
   return 2900;
+}
+// 4-8-2-a, h: does the foul on the down in which time expired give the offense an untimed down?
+function extendOK(status, f) {
+  if (!G.cur || !(G.cur.clock0 > 0)) return false; const k = RULES.qLike(G.q, G.playoffs), off = G.poss;
+  if (status === 'offsetting') return k === 2 || k === 4;
+  return status === 'accepted' && f.by !== off && !(k === 4 && G.score[off] > G.score[opp(off)]);
 }
 function countFoul(f, yds, how) {
   const P0 = RULES.PEN[f.code], T = TM(f.by), p = P(f.pid), who = p ? ` (#${p.num} ${pnm(f.pid)})` : '', y = Math.round(Math.abs(yds || 0));
   if (how === 'accepted') { const t = G.pen[f.by] || (G.pen[f.by] = { n: 0, yds: 0 }); t.n++; t.yds += y; const d = G.drive; if (d) { if (f.by === d.tid) { d.pen = (d.pen || 0) + 1; d.penY = (d.penY || 0) + y; } else { d.dpen = (d.dpen || 0) + 1; d.dpenY = (d.dpenY || 0) + y; } }
     if (p) { const s = G.perf[p.id] || (G.perf[p.id] = { good: 0, bad: 0, notes: [] }); s.bad++; if (s.notes.length < 6 && !s.notes.includes('Penalty: ' + P0.n)) s.notes.push('Penalty: ' + P0.n); } }
-  G.pbp.push(`${qTxt(G.q)} ${clockTxt(G.clock)} PENALTY ${T.abbr}: ${P0.n}${who}, ${how === 'accepted' ? `${y} yds, accepted` : how === 'offset' ? 'offsetting' : 'declined'}`);
+  G.pbp.push(`${qTxt(G.q)} ${clockTxt(G.clock)} PENALTY ${T.abbr}: ${P0.n}${who}, ${how === 'accepted' ? `${y} yds, accepted` : how === 'offset' ? 'offsetting' : how === 'disregarded' ? 'disregarded (5 vs 15)' : 'declined'}`);
 }
 // the referee's call, broadcast style
 let refT = 0;
@@ -858,7 +968,11 @@ function penChoice(f, ac, st, rec, done) {
 function retFoul(Rp, res, spot) {
   const f = (G.fouls || []).filter(x => x.by === Rp.recv).sort((a, b) => a.spotYl - b.spotYl)[0]; G.fouls = []; G.flagUp = false;
   if (!f || res.type === 'fumbleLost' || res.type === 'deftd') return null;
-  const end = res.td ? 100 : res.type === 'downed' || res.type === 'touchback' || spot <= 0.5 ? (Rp.kind === 'punt' ? 20 : 25) : clamp(spot, 1, 99), from = Math.max(1, Math.min(end, f.spotYl > 0 ? f.spotYl : end));
+  // a foul in his own end zone while the return team tried to bring it out: a safety (14-4-4-b-1); a touchback with the foul in the end
+  // zone: from the touchback spot; in the field: from the spot of the foul or the end of the return, whichever is worse for them (14-3-6)
+  const tbYl = Rp.kind === 'punt' ? 20 : RULES.koTouchback(Rp.from != null ? Rp.from : RULES.KO.from, Rp.landYd), kept = res.type === 'downed' || res.type === 'touchback' || res.type === 'fair';
+  if (f.spotYl <= 0 && !kept && !res.td) { G.fouls = []; countFoul(f, 0, 'accepted'); after(200, () => refCall(f, { yds: 0, text: 'in the end zone: safety' }, 'accepted')); G.pbp.push(`${TM(Rp.kicker).abbr} safety (holding in the end zone on the return)`); after(2600, () => awardSafety(Rp.kicker, Rp.recv)); return true; }
+  const end = res.td ? 100 : spot <= 0.5 ? tbYl : clamp(spot, 1, 99), from = Math.max(1, Math.min(end, f.spotYl > 0 ? f.spotYl : end));
   let yds = 10; if (yds > from / 2) yds = from / 2; const ny = Math.max(1, from - yds), o = { yl: ny, yds, half: yds < 10, text: `${TM(Rp.recv).abbr} ball at ${spotTxt(ny, Rp.recv)}` };
   countFoul(f, yds, 'accepted'); G.pbp.push(`${qTxt(G.q)} ${clockTxt(G.clock)} ${TM(Rp.kicker).abbr} ${Rp.kind}: return wiped out by the flag${res.td ? ' (touchdown called back)' : ''}`);
   if (res.td) banner('CALLED BACK', 'Flag on the return', isU(Rp.recv) ? 'bad' : 'good', 1700);
@@ -1713,6 +1827,7 @@ function dlyEnd() {
 }
 
 return { init, open, phoneMode, get _G() { return G; }, _: { processResult, describe, fieldGoal, punt, kickXP, doKickoff, nextSnap, RULES: typeof RULES !== 'undefined' ? RULES : null,
+    judge, noPlay, acceptOf, score, setPossession, endQuarter, safetyPts, kickOOB, startOT,      // QA: the rules (qa/rules_match_test.mjs)
     // QA: put a flag on the current play (code from RULES.PEN; by: 'O' | 'D'), as if the officials had thrown it
     foul: (code, by) => { if (!G || !G.play) return false; const pl = G.play, tid = by === 'D' ? G.cur.def : G.cur.off, list = (by === 'D' ? pl.D : pl.O).filter(p => !p.ol || code === 'OH'), p = list[Math.floor(R() * list.length)] || pl.players[0]; const z = code === 'DPI' ? pl.losZ + 18 * YDm : p.p.z; const f = { code, by: tid, pid: p.pid, x: p.p.x, z, spotYl: z / YDm, t: pl.liveT, at: pl.t }; f.what = foulWhat(f); G.fouls.push(f); throwFlag(p.p.x, z); return true; }, ctl: () => ({ ctx: G ? ctxKey() : null, sling: Object.assign({}, sling), stick: Object.assign({}, stick), joy: Object.assign({}, joy), input: G && G.play ? Object.assign({}, G.play.input) : null }) } };
 })();

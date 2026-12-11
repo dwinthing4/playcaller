@@ -1217,7 +1217,7 @@ class Play {
   fumble(n, J) {
     const c = this.carrier, hand = this.handPos(c, c.ballSideV > 0 ? 0 : 1);
     this.ball = { state: 'loose', p: { ...hand }, v: V3(c.vel.x + n.x * 2 + (this.r() - 0.5) * 3, 2.2 + this.r() * 2, c.vel.z + n.z * 2 + (this.r() - 0.5) * 3), spin: V3((this.r() - 0.5) * 20, (this.r() - 0.5) * 10, (this.r() - 0.5) * 20), rot: V3(0, 0, 0), looseT: 0 };
-    this.fumbler = c; this.stripSack = c === this.qb && this.pass && !this.thrown && !this.scramble; this.add(c, 'fum'); const by = c.lastHitBy; if (by) { this.add(by, 'ff'); this.note(by, true, 'Forced a fumble'); } this.note(c, false, 'Fumbled');
+    this.fumbler = c; this.fumZ = c.p.z; /* fumZ: the spot of the fumble (RULES hook: 8-7-3, 8-7-5, 8-7-6) */ this.stripSack = c === this.qb && this.pass && !this.thrown && !this.scramble; this.add(c, 'fum'); const by = c.lastHitBy; if (by) { this.add(by, 'ff'); this.note(by, true, 'Forced a fumble'); } this.note(c, false, 'Fumbled');
     this.carrier = null; for (const d of this.players) { d.wrapped = false; d.engaged = false; d.bond = null; d.bondBy = null; }
     this.turnoverCtl(null); this.emit(`FUMBLE! ${c.name} loses it`, 'bad'); this.fx.push({ kind: 'hit', j: J, at: V3(c.p.x, 1, c.p.z) });
     if (PHYS.onEvent) PHYS.onEvent('fumble', this, { j: J });
@@ -1725,7 +1725,7 @@ class Play {
       turnover: this.turnover || null, bigHit: this.bigHit, broken: this.broken, bounces: this.bounces || 0, contactZ: this.contactZ, tacklers: (extra.tacklers || []).map(d => d.pid),
       contacts: this.contacts || 0, sumJ: this.sumJ || 0, airYds: this.catchZ != null ? (this.catchZ - los) / YD : null, pressured: !!this.pressured, throwT: this.throwT != null ? this.throwT - (this.t - this.liveT) : null };
     const yd = z => (z - los) / YD;
-    res.fumbler = this.fumbler ? this.fumbler.pid : null;
+    res.fumbler = this.fumbler ? this.fumbler.pid : null; res.fumbleZ = this.fumZ != null ? this.fumZ : null; res.fumbleOOB = !!extra.fumbleOOB;
     if (type === 'inc') { res.yards = 0; res.clockStop = true; }
     else if (this.turnover === 'int') {
       res.turnover = 'int'; res.clockStop = true; res.returnSpot = spotZ; res.defTD = type === 'deftd'; res.yards = 0;

@@ -27,7 +27,11 @@ const PEN = {
   IBB: { n: 'Illegal block in the back', yds: 10, side: 'R' },
   RH: { n: 'Holding', yds: 10, side: 'R' },
   KOB: { n: 'Kickoff out of bounds', yds: 0, side: 'K' },
+  KLZ: { n: 'Kickoff short of the landing zone', yds: 0, side: 'K' },      // 6-2-4: it came down short of the receiving 20
 };
+// 4-7-1: after the two-minute warning a team may not save time by fouling. An offensive foul that stops a running clock before the
+// snap (false start, delay of game) or intentional grounding costs 10 seconds as well as the yards (Item 1).
+const CONSERVE = { FS: 1, DOG: 1, IG: 1 };
 // how many flags: the per-snap odds run about twice the pro rate (only the common fouls are modelled, and a default game
 // with 2-minute quarters has ~33 snaps a side), so a game ends with about 5 accepted penalties a team. Longer quarters: more.
 const RATE = 2.4;
@@ -46,23 +50,36 @@ function ep(yl, down, togo) {
 }
 const EP_TD = 6.65, EP_SAFETY = -3.4;
 
-// ---------------- enforcement ----------------
-// st: { yl, down, togo } before the snap. f: { code, spotYl (where it happened, offense yard line), endYl (end of the play, add fouls) }
-// returns { yl, down, togo, first, yds (actual), half, safety, downs (loss of down on 4th), text }
+// ---------------- enforcement (Rule 14; docs/rules/audit.md has the sections) ----------------
+// st: { yl, down, togo } before the snap. f: { code, spotYl (where it happened, offense yard line; for grounding: where he threw it),
+//   endYl (where the ball was dead), run (the foul came during a running play: a run, or after the catch) }
+// returns { yl, down, togo, first, yds (actual), half, atSpot, safety, downs (loss of down on 4th), text }
 function enforce(st, f) {
   const P = PEN[f.code] || { yds: 5, side: 'O' }, yl0 = st.yl, ltg = st.yl + st.togo, out = { half: false, first: false };
   if (P.side === 'O') {
-    let from = yl0; if (f.code === 'IG' && f.spotYl != null && f.spotYl < yl0 - 10) from = f.spotYl;      // grounding from way back: at the spot
+    // a hold (or grounding) behind its own goal line: the defense takes the safety (11-5-1-a, 14-2-2-b)
     if ((f.code === 'OH' || f.code === 'IG' || f.code === 'IUH') && f.spotYl != null && f.spotYl <= 0) return Object.assign(out, { safety: true, yl: 0, down: 1, togo: 10, yds: yl0, text: 'in the end zone: safety' });
-    let yds = P.yds; if (yds > from / 2) { yds = from / 2; out.half = true; }
+    let from = yl0, yds = P.yds;
+    // three-and-one (14-3-6): a foul during a run, beyond the line: from the spot of the foul, or from the end of the run if he was down
+    // short of it. Behind the line, or a run that ended behind it: the previous spot. A passing play: always the previous spot (14-4-5).
+    if (f.run && f.spotYl != null && f.endYl != null && f.spotYl >= yl0 && f.endYl >= yl0) from = Math.min(f.spotYl, f.endYl);
+    // intentional grounding (8-2-1): loss of down and 10 from the previous spot, or loss of down at the spot of the pass when that is
+    // more than 10 yards back or more than half the distance to the goal
+    if (f.code === 'IG' && f.spotYl != null && f.spotYl < yl0 && (yl0 - f.spotYl > 10 || yl0 - f.spotYl > yl0 / 2)) { from = f.spotYl; yds = 0; out.atSpot = true; }
+    if (yds > from / 2) { yds = from / 2; out.half = true; }      // half the distance (14-2-1)
     out.yl = from - yds; out.yds = yl0 - out.yl;
     out.down = st.down + (P.lod ? 1 : 0); out.togo = ltg - out.yl;
-    if (out.down > 4) { out.downs = true; out.text = 'loss of down: turnover on downs'; }
+    if (out.yl >= ltg - 1e-6 && !P.lod) { out.first = true; out.down = 1; out.togo = Math.min(10, 100 - out.yl); out.text = 'first down'; }      // 14-1-2 Item 4
+    else if (out.down > 4) { out.downs = true; out.text = 'loss of down: turnover on downs'; }
     else out.text = P.lod ? `loss of down, ${ordT(out.down)} down` : `repeat ${ordT(out.down)} down`;
   } else {
     let yl;
-    if (P.spot) { const s = f.spotYl == null ? yl0 + 10 : f.spotYl; yl = s >= 100 ? 99 : Math.max(yl0 + 1, s); }
-    else { const base = P.add && f.endYl != null ? f.endYl : yl0, room = 100 - base; let yds = P.yds; if (yds > room / 2) { yds = room / 2; out.half = true; } yl = Math.min(99, base + yds); }
+    // pass interference: a spot foul; in the end zone, 1st and goal at the 1, or half the way from the previous spot if that was inside
+    // the 2 (8-5 Penalty)
+    if (P.spot) { const s = f.spotYl == null ? yl0 + 10 : f.spotYl; yl = s >= 100 ? (yl0 > 98 ? (yl0 + 100) / 2 : 99) : Math.max(yl0 + 1, s); }
+    // a personal foul (15, automatic first down) is enforced from the previous spot, or from the dead-ball spot when the offense kept the
+    // ball and that is better (14-2-4): the play counts and the 15 go on top
+    else { const base = P.add && f.endYl != null ? Math.max(yl0, f.endYl) : yl0, room = 100 - base; let yds = P.yds; if (yds > room / 2) { yds = room / 2; out.half = true; } yl = Math.min(99, base + yds); }
     out.yl = yl; out.yds = yl - yl0;
     out.first = !!P.af || yl >= ltg - 1e-6; out.down = out.first ? 1 : st.down; out.togo = out.first ? Math.min(10, 100 - yl) : ltg - yl;
     out.text = out.first ? (P.af ? 'automatic first down' : 'first down') : `repeat ${ordT(out.down)} down`;
@@ -70,7 +87,77 @@ function enforce(st, f) {
   return out;
 }
 const ordT = n => ['1st', '2nd', '3rd', '4th'][n - 1] || n + 'th';
-const yardsTxt = (o, P) => (P.spot ? 'spot foul' : o.half ? 'half the distance to the goal' : `${Math.round(Math.abs(o.yds))} yard${Math.round(Math.abs(o.yds)) === 1 ? '' : 's'}`);
+const yardsTxt = (o, P) => (P.spot ? 'spot foul' : o.atSpot ? 'at the spot of the pass' : o.half ? 'half the distance to the goal' : `${Math.round(Math.abs(o.yds))} yard${Math.round(Math.abs(o.yds)) === 1 ? '' : 's'}`);
+// 14-5-1 Exc. 1, "5 versus 15": a 15-yard foul against a plain 5-yard foul (no automatic first down, no loss of down, not a spot foul)
+// is not offsetting: the 15 is enforced from the previous spot and the 5 is disregarded. Returns the foul to enforce, or null (offset).
+function fiveVs15(a, b) {
+  const A = PEN[a.code] || {}, B = PEN[b.code] || {}, minor = P => P.yds === 5 && !P.af && !P.lod && !P.spot;
+  if (A.yds === 15 && minor(B)) return a; if (B.yds === 15 && minor(A)) return b; return null;
+}
+
+// ---------------- the clock, scaled (Rule 4) ----------------
+// A real quarter is 15:00 (900 s); the game plays 1 to 5 minute quarters, so every time rule is scaled to the quarter:
+//   RUN    the clock that runs between snaps when it is not stopped: a real offense uses ~30 of its 40 seconds (3.5% of a quarter).
+//   WARN   the two-minute warning (4-4-h, 3-41). Real: 2:00 of 15:00 (13%). Here a quarter of the quarter, at most 2:00: a 1 or 2 minute
+//          quarter still gets a few snaps of end-of-half football (13% would warn at 0:16 of a 2-minute quarter, about two snaps).
+//   LATE5  'inside the last five minutes of the second half' (4-3-2): a third of the 4th quarter.
+//   R10    the 10-second runoff (4-7-1): 10/900 of a quarter, at least a second.
+//   OT     the regular-season overtime period (16-3): 10:00, two thirds of a quarter. Playoff periods are a full quarter (16-4).
+function timing(qlen) { return { RUN: Math.max(3, Math.min(22, qlen * 0.035)), WARN: Math.min(120, qlen * 0.25), LATE5: qlen / 3, R10: Math.max(1, qlen * 10 / 900), OT: Math.round(qlen * 10 / 15) }; }
+// which quarter's clock rules a period follows. Regular-season overtime is played like the 4th quarter (16-3-e); in the playoffs OT2
+// ends like the 1st half and OT4 like the 4th quarter, and after OT4 the cycle starts again with a new toss (16-4-h, i).
+function qLike(q, po) { return q <= 4 ? q : po ? ((q - 5) % 4) + 1 : 4; }
+const warnQ = (q, po) => { const k = qLike(q, po); return k === 2 || k === 4; };
+// 4-3-2-a, e: late in a half the clock waits for the snap after a runner goes out of bounds, or after a foul: from the two-minute
+// warning of the 1st half, and inside the last five minutes of the 2nd half
+function lateClock(q, clock, T, po) { const k = qLike(q, po); return k === 2 ? clock <= T.WARN : k === 4 ? clock <= T.LATE5 : false; }
+// 4-8-2-c: after a touchdown on the last play of the game the try is skipped when it cannot change the result (lead: the scoring team's
+// margin with the 6 points on the board)
+const tryMatters = lead => lead <= 0 && lead >= -2;
+
+// ---------------- overtime (Rule 16: both teams get the ball, regular season and playoffs) ----------------
+// ot: { A: the team that receives the overtime kickoff, B: the kicking team, ph: 1 A's first possession, 2 B's first possession,
+// 3 the next score wins }. Regular season: one period, two timeouts each, a tie if it is still tied at the end. Playoffs: 15-minute
+// periods until somebody wins, three timeouts a half. No coach's challenges in overtime: the booth reviews (16-5-d).
+function otNew(recv, kicker) { return { A: recv, B: kicker, ph: 1 }; }
+// a team gains the ball (a kick fielded or recovered, a turnover, downs, a punt): 'over' when that ends the game (16-3-a..c, 16-5-c)
+function otPoss(ot, tid, sc) {
+  if (!ot) return null;
+  if (ot.ph === 1 && tid === ot.B) ot.ph = 2;                                                      // A's first possession ended without a score
+  else if (ot.ph === 2 && tid === ot.A) { if (sc[ot.A] !== sc[ot.B]) return 'over'; ot.ph = 3; }   // both have had the ball: the leader wins
+  return null;
+}
+// tid scored (kind 'td' before the try, 'fg', 'safety'; sc already has the points): 'over', 'try' (play the try, then otTry), or null
+function otScore(ot, tid, kind, sc) {
+  if (!ot) return null;
+  if (ot.ph === 3) return 'over';                                                    // the next score wins (no try after a touchdown)
+  if (ot.ph === 1) { if (tid !== ot.A) return 'over'; ot.ph = 2; return kind === 'td' ? 'try' : null; }    // a safety or a return score by the kicking team on A's possession wins it
+  if (tid === ot.A) return 'over';                                                   // A scored on B's possession (a pick six, a safety): B's chance is gone
+  const d = sc[ot.B] - sc[ot.A];
+  if (d > 0) return 'over';
+  if (kind === 'td' && d >= -2) return 'try';                                        // tied, or a point or two down: the try decides it
+  if (d === 0) { ot.ph = 3; return null; }
+  return 'over';
+}
+// the try after B's touchdown on its first possession is over
+function otTry(ot, tid, sc) { if (!ot || ot.ph !== 2 || tid !== ot.B) return null; if (sc[ot.A] !== sc[ot.B]) return 'over'; ot.ph = 3; return null; }
+// 4th down in overtime: a kick that hands the ball back cannot be right when it ends the game (B behind on its first possession: a punt
+// loses, and so does a field goal that leaves it behind). Returns 'go' to override the call, or null.
+function otFourth(ot, tid, sc, call) {
+  if (!ot || ot.ph !== 2 || tid !== ot.B) return null; const d = sc[ot.B] - sc[ot.A];
+  if (d < 0 && (call === 'punt' || (call === 'fg' && d < -3))) return 'go'; return null;
+}
+
+// ---------------- the kickoff (Rule 6, 2026) ----------------
+// From the kicking team's 35 (a safety kick from its 20; a penalty can move it). The landing zone is the receiving 20 to the goal line.
+// Touchback (6-1-5): the 35 if the kick came down in the end zone (or went out the back) in the air, the 20 if it landed in the landing
+// zone first; a kickoff from the 50 that ends in a touchback: the 20 (2026). Out of bounds, or down short of the landing zone (6-2-4):
+// the receiving team's ball 25 yards from the spot of the kick (30 on a safety kick), or where it came down if that is better.
+// An onside kick may be declared at any time (2026, 6-1-6): the receiving team is told and lines up for it (no surprise onside kick).
+const KO = { from: 35, safety: 20, lz: 20 };
+// landYd: where it came down, as the receiving team's yard line (<= 0: in the end zone; null: in the air)
+function koTouchback(from, landYd) { return from >= 50 || (landYd != null && landYd > 0) ? 20 : 35; }
+function koShort(from, free, landYd) { const s = 100 - from - (free ? 30 : 25); return Math.round(Math.min(99, landYd != null && landYd > s ? landYd : s)); }
 
 // ---------------- how often a flag comes out ----------------
 // The players commit the fouls in the engine (a hold that drags a rusher, a grab downfield, a shove, a late hit: see 'flag watch' in
@@ -151,5 +238,6 @@ function windTxt(mph, ang) {      // ang: wind direction relative to the offense
   const a = ((ang % (2 * Math.PI)) + 3 * Math.PI) % (2 * Math.PI) - Math.PI, c = Math.cos(a);
   return c > 0.7 ? 'at their back' : c < -0.7 ? 'in their face' : c > 0.25 ? 'quartering behind' : c < -0.25 ? 'quartering in' : 'across the field';
 }
-return { PEN, RATE, TRY, seen, enforce, yardsTxt, ordT, ep, ep1, EP_TD, EP_SAFETY, chance, preSnap, hardCount, noise, disc, kickYds, windTxt };
+return { PEN, CONSERVE, RATE, TRY, seen, enforce, fiveVs15, yardsTxt, ordT, ep, ep1, EP_TD, EP_SAFETY, chance, preSnap, hardCount, noise, disc, kickYds, windTxt,
+  timing, qLike, warnQ, lateClock, tryMatters, otNew, otPoss, otScore, otTry, otFourth, KO, koTouchback, koShort };
 })();
