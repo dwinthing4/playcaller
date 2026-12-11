@@ -4,9 +4,10 @@
 //         (CPU vs CPU returns with the same kicks are printed next to it)
 //   qb  : QB who breaks the pocket and runs on EVERY pass play, 24 snaps in a row per matchup, with the in-game film + QB scouting the match keeps
 //         (he throws it away about 60% of the time when trapped behind the line, like a person would)
+//   pass: QB who drops back and throws with the drag aim like a person (reads the field roughly, leads the man, uses the green ring when the level shows it)
 //   rb  : RB on run plays who follows the hole, then jukes / cuts when a defender in his path closes (CPU runner on the same plays next to it)
 //   'juke bite' = how much the far defenders (>6 m) move toward the jab while it lasts (0 = they keep their angle)
-// run: node tools/build.mjs && node qa/human_bot.cjs [all|ret|qb|rb] [scale=1]      SIM=path/to/sim.cjs runs another build
+// run: node tools/build.mjs && node qa/human_bot.cjs [all|ret|qb|pass|rb] [scale=1]      SIM=path/to/sim.cjs runs another build
 //      DIFF=rookie|pro|allpro|legend (default pro)
 const path = require('path');
 const SIMF = process.env.SIM || path.join(__dirname, '..', 'dist', 'sim.cjs');
@@ -28,7 +29,10 @@ function Film() { return { film: {}, playN: 0, scr: null }; }
 const filmSeen = (G, e) => e.n * Math.pow(0.94, Math.max(0, G.playN - (e.last || 0)) / 2);
 function filmNote(G, op, res) { const F = G.film, e = F[op.id] || (F[op.id] = { n: 0, yds: 0, big: 0, stops: 0, tgt: {}, last: 0, name: op.name, form: op.form, type: op.type, deep: !!op.deep });
   const y = res.type === 'inc' ? 0 : (res.yards || 0); e.n = filmSeen(G, e) + 1; e.last = G.playN; e.yds += y; if (y >= 12 || res.td) e.big++; if (y <= 1 || res.turnover) e.stops++; }
-function filmFor(G, op) { const e = G.film[op.id]; if (!e) return null; const n = filmSeen(G, e); if (n < 0.8) return null; return { k: cl(0.24 * n + 0.08 * e.big - 0.04 * e.stops, 0, 0.85), type: op.type, deep: !!op.deep, tgt: null }; }
+function filmFor(G, op) { const e = G.film[op.id]; if (!e) return null; const n = filmSeen(G, e); if (n < 0.8) return null; const tg = Object.entries(e.tgt).sort((a, b) => b[1] - a[1])[0]; return { k: cl(0.24 * n + 0.08 * e.big - 0.04 * e.stops, 0, 0.85), type: op.type, deep: !!op.deep, tgt: tg ? tg[0] : null }; }
+const filmTgt = (G, op, slot) => { const e = G.film[op.id]; if (e && slot) e.tgt[slot] = (e.tgt[slot] || 0) + 1; };
+// what the level shows / gives the player (PHYS.assist: added with the difficulty rebuild; older builds always showed the green aim ring)
+const AS = PHYS.assist ? PHYS.assist(DIFF) : { aimHint: true };
 const filmThreats = (G, form) => Object.values(G.film).filter(e => !form || e.form === form).map(e => ({ type: e.type, deep: e.deep, w: filmSeen(G, e) * (Math.max(0, e.yds / Math.max(1, e.n)) + 2 + e.big * 3) })).filter(x => x.w > 2);
 const SCOUT = PHYS.qbScout || null;                      // QB-run scouting (added with the smarter defense; absent in older builds)
 
@@ -180,6 +184,48 @@ function qbSuite(nSeq, len) {
   return rows;
 }
 
+// ------------------------------------------------------------ QB who passes with the drag aim (what a person does on most pass plays)
+// He sees the whole field from above, but a person reads it slower and rougher than the engine: every ~0.15 s he looks for the man who
+// looks open (the window + noise), leads him with the aim and lets it go. With the green ring (levels that show it) he only lets it go
+// once the ring says a receiver can get there; without it he trusts his eye, with a rougher aim. He gets less picky as the play goes on
+// and under pressure; trapped, he throws it away half the time.
+function passBot(B) { return pl => { const q = pl.qb, inp = pl.input; inp.x = inp.z = 0;
+  if (pl.carrier !== q || pl.ball.state !== 'held' || !q.upright() || pl.thrown || q.windup) return;
+  if (B.tDrop == null) B.tDrop = 0.85 + rnd() * 0.55;
+  if (pl.liveT < B.tDrop || pl.t < B.next || !pl.canThrow()) return;
+  B.next = pl.t + 0.13 + rnd() * 0.08; const hint = !!AS.aimHint, pr = pl.rushDist(q);
+  let best = null, bo = -9;
+  for (const r of pl.receivers) { if (!r.upright()) continue; const o = pl.openness(q, r); if (o.d > pl.maxThrow(q)) continue; const seen = o.open + gauss() * (hint ? 0.45 : 0.8) + Math.min(6, Math.max(0, o.f.z - pl.losZ)) * 0.03; if (seen > bo) { bo = seen; best = r; } }
+  const need = 0.5 - Math.min(1, (pl.liveT - B.tDrop) / 2.2) * 0.9 - (pr < 2 ? 0.5 : 0);
+  if (best && bo > need) {
+    let f = pl.spotFlight(best.p.x, best.p.z), at = pl.predictRoute(best, f.T); for (let i = 0; i < 2; i++) { f = pl.spotFlight(at.x, at.z); at = pl.predictRoute(best, f.T); }
+    const ax = at.x + gauss() * (hint ? 0.45 : 0.7), az = at.z + gauss() * (hint ? 0.6 : 0.95); f = pl.spotFlight(ax, az);
+    if (!hint || pl.spotTarget(f.L, f.T) || pr < 1.3) { pl.throwSpot(ax, az); B.to = best; return; }
+  }
+  if (pr < 1.3 && pl.liveT > B.tDrop + 0.25 && !B.awayTried) { B.awayTried = true; if (rnd() < 0.5) { pl.throwAwayUser(); B.away = true; return; } }
+  if (pl.liveT > 5.5) { pl.throwAwayUser(); B.away = true; }
+}; }
+function passSuite(nSeq, len) {
+  seed = 7004;
+  const rows = [];
+  const passPool = tid => LG.playsFor(tid, 'O').filter(p => p.type === 'pass' && p.form !== 'Goal Line');
+  for (let s = 0; s < nSeq; s++) {
+    const o = L.teams[(s * 5 + 3) % 32], d = L.teams[(s * 5 + 6) % 32], G = Film(), pool = passPool(o.id);
+    for (let i = 0; i < len; i++) {
+      G.playN++; seed = 90000 + s * 1000 + i * 17; const op = pool[Math.floor(rnd() * pool.length)], yl = 25 + ((s * 11 + i * 7) % 45), dp = defCall(o, d, op, yl, G, 1 + (i % 3));
+      const B = newBot(), opts = playOpts(o, d, op, dp, yl, 'O', rnd() < 0.5, s * 1000 + i + 500, G), { res, pl } = runOne(opts, passBot(B));
+      const int = res.turnover === 'int', y = res.type === 'inc' || int ? 0 : (res.yards || 0); filmNote(G, op, res); if (B.to) filmTgt(G, op, B.to.slot);
+      if (SCOUT) G.scr = SCOUT.note(G.scr, res, G.playN);
+      rows.push({ i, y, sack: !!res.sack, away: !!B.away, att: !res.sack && !!(B.to || B.away), comp: !!(B.to && pl.catcher && !int && res.type !== 'inc'), int, td: !!res.td, scr: res.kind === 'scramble' });
+    }
+  }
+  const A = rows.filter(r => r.att), comp = A.filter(r => r.comp).length, yds = A.reduce((s, r) => s + r.y, 0), half = len / 2;
+  console.log(`\n=== QB PASSING (bot aims every throw like a person: ${nSeq} matchups x ${len} snaps; aim ring hint ${AS.aimHint ? 'on' : 'off'}) ===`);
+  console.log(`att ${A.length}  comp ${pc(comp, A.length)}  ypa ${f1(yds / Math.max(1, A.length))}  sacks ${pc(rows.filter(r => r.sack).length, rows.length)}  INT ${pc(rows.filter(r => r.int).length, A.length)}  TD ${rows.filter(r => r.td).length}  away ${pc(rows.filter(r => r.away).length, rows.length)}  yds/snap ${f1(avg(rows.map(r => r.y)))}  20+ ${pc(rows.filter(r => r.y >= 20).length, rows.length)}`);
+  for (const [a, b] of [[0, half], [half, len]]) { const R2 = rows.filter(r => r.i >= a && r.i < b), A2 = R2.filter(r => r.att); console.log(`  snaps ${a + 1}-${b}: comp ${pc(A2.filter(r => r.comp).length, A2.length)} ypa ${f1(A2.reduce((s, r) => s + r.y, 0) / Math.max(1, A2.length))} INT ${R2.filter(r => r.int).length} sacks ${R2.filter(r => r.sack).length}`); }
+  return rows;
+}
+
 // ------------------------------------------------------------ RB who jukes
 function rbBot(B) { return pl => { const c = pl.carrier, inp = pl.input;
   if (!pl.handed || !c || c.unit !== 'O' || c === pl.qb || pl.ball.state !== 'held' || !c.upright()) { inp.x = inp.z = 0; return; }
@@ -205,12 +251,13 @@ function rbSuite(N) {
   return rows;
 }
 
-module.exports = { PHYS, LG, L, byId, list, rnd, gauss, Film, filmNote, filmFor, filmThreats, newBot, threat, lane, botRun, runOne, playOpts, defCall, retOpts, retBot, qbBot, rbBot, setSeed: v => { seed = v >>> 0; } };
+module.exports = { PHYS, LG, L, byId, list, rnd, gauss, Film, filmNote, filmFor, filmThreats, newBot, threat, lane, botRun, runOne, playOpts, defCall, retOpts, retBot, qbBot, passBot, rbBot, setSeed: v => { seed = v >>> 0; } };
 if (require.main === module) {
 const t0 = Date.now();
 console.log(`sim ${path.basename(path.dirname(SIMF))}/${path.basename(SIMF)}  diff ${DIFF}  scouting ${SCOUT ? 'on' : 'n/a'}`);
 if (MODE === 'all' || MODE === 'ret') retSuite(Math.round(60 * SCALE));
 if (MODE === 'all' || MODE === 'qb') qbSuite(Math.max(1, Math.round(6 * SCALE)), 24);
+if (MODE === 'all' || MODE === 'pass') passSuite(Math.max(1, Math.round(8 * SCALE)), 24);
 if (MODE === 'all' || MODE === 'rb') rbSuite(Math.round(300 * SCALE));
 console.log(`\n${((Date.now() - t0) / 1000).toFixed(0)} s`);
 }
