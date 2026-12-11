@@ -1767,6 +1767,8 @@ class Play {
   }
   updatePoses() {
     const B = this.ball, ballLook = B && B.state === 'air' && B.land ? B.p : null;     // eyes on the ball for anyone playing it
+    // the animation layer first (clips, crossfades, the gaze: src/engine/15_anim.js); it only reads the play
+    const AN = PHYS._.ANIM; if (AN && !AN.off) { const dt = this._anT == null ? 0 : this.t - this._anT; this._anT = this.t; for (const p of this.players) AN.update(p, this, dt); }
     for (const p of this.players) this.poses[p.id] = poseBody(p, ballLook && Math.hypot(p.p.x - B.land.x, p.p.z - B.land.z) < 14 && p !== this.qb && !p.ol ? ballLook : p.unit === 'D' && this.carrier ? this.carrier.p : null);
     for (const p of this.players) poseArms(p, this.poses[p.id], this);
     const c = this.carrier, J = c && this.poses[c.id];

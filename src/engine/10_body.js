@@ -44,7 +44,7 @@ function physFrom(rp, bonus = 0, fat = 1) {
     range: cl(26 + (A.thp - 30) * 0.6 + (tr.includes('gunslinger') ? 3 : 0), 24, 69), accK: cl(0.38 + (100 - A.tha) / 50 + (tr.includes('gunslinger') ? 0.06 : 0), 0.36, 1.8),
     // jump balls: who wins the ball in the air
     jball: (A.cth * 0.4 + A.jmp * 0.35 + A.str * 0.25), dball: (A.hnd * 0.3 + (A.mcv + A.zcv) * 0.15 + A.jmp * 0.25 + A.str * 0.15),
-    A, tr,
+    A, tr, fat: cl(fat, 0, 1),
   };
   return o;
 }
@@ -64,7 +64,7 @@ class Player {
       wq: 0, gripT: 0, gripLoad: 0, gripCap: 0, contactH: 0.9, brokeDown: false, lowness: 0,
       ballSide: 1, ballSideV: 1, restLen: 0.62, prevVel: v2(),
       flex: v2(), flexV: v2(), nk: v2(), nkV: v2(), twist: 0, twistV: 0, yawVel: 0, fakeLean: v2(), headOffset: 0, disengageT: 0,
-      propK: 1, balS: 0, seenV: v2(), stun: 0, reflexT: 0,
+      propK: 1, balS: 0, seenV: v2(), stun: 0, reflexT: 0, fat: o.fat ?? 1,
     });
     // `pos` is kept as the position name (QB, WR...); the 2D location lives in `p` (alias getter below)
     const r = this.right();
@@ -118,7 +118,7 @@ function balance(p, dt, play) {
     return;
   }
   if (p.bal === 'rise') {
-    const k = Math.min(1, dt * 1.9); p.th.x -= p.th.x * k; p.th.z -= p.th.z * k; p.om = v2(); p.ext = v2();
+    const k = Math.min(1, dt * 1.9 * (p.riseK || 1)); p.th.x -= p.th.x * k;      // riseK: quicker between plays (deadAI) p.th.z -= p.th.z * k; p.om = v2(); p.ext = v2();
     p.crouch = 0.1 + 0.75 * cl(len2(p.th) / 0.8, 0, 1);
     if (len2(p.th) < 0.06) { p.bal = 'up'; p.downT = 0; p.th = v2(); }
     return;
@@ -159,31 +159,38 @@ function gait(p, dt) {
     }
     p.moving = false; return;
   }
+  const f = p.fwd(), vf = sp > 0.3 ? (p.vel.x * f.x + p.vel.z * f.z) / sp : 1, vr = sp > 0.3 ? (p.vel.x * r.x + p.vel.z * r.z) / sp : 0;
+  const shuffle = sp > 0.4 && sp < 5.5 && Math.abs(vr) > 0.72;          // side-stepping square to the line: the feet never cross
   let far = false;
-  for (const ft of p.feet) { const nx = hx + r.x * ft.side * 0.15, nz = hz + r.z * ft.side * 0.15; if (Math.hypot(ft.x - nx, ft.z - nz) > 0.42) far = true; }
+  for (const ft of p.feet) { const nx = hx + r.x * ft.side * 0.15, nz = hz + r.z * ft.side * 0.15; if (Math.hypot(ft.x - nx, ft.z - nz) > 0.42) far = true;
+    if (ft.planted && ft.yaw != null && Math.abs(wrapAng(p.heading - ft.yaw)) > 0.6) far = true; }      // turned in place: step around instead of twisting on planted feet
   const active = sp > 0.35 || far || p.bal === 'stumble' || p.spinT > 0;
   let freq = 1.9 + 0.26 * sp; if (p.crouch > 0.45) freq += 1.4 * p.crouch; if (p.bal === 'stumble') freq = Math.max(freq, 4.4);
+  if (vf < -0.5) freq += 0.7 * Math.min(1, sp / 2);                      // backpedal: short quick steps
+  { const af = p.acc.x * f.x + p.acc.z * f.z; if (af < -3 && sp > 1.5) freq += 1.1 * sstep(3, 8, -af); }     // braking: choppy steps (more of them, each one shorter)
   p.stepFreq = freq; const beta = cl(0.62 - 0.042 * sp, 0.2, 0.62); p.beta = beta; p.moving = active;
   if (active) p.cycle += freq * 0.5 * dt;
   const Ts = 2 / freq;
+  // the feet land either side of his path (a crossover or a turn-and-run puts them across the run, not across his facing)
+  let lx = r.x, lz = r.z; if (!shuffle && sp > 1.5) { let px = -p.vel.z / sp, pz = p.vel.x / sp; if (px * r.x + pz * r.z < 0) { px = -px; pz = -pz; } lx = px; lz = pz; }
   for (let i = 0; i < 2; i++) {
     const ft = p.feet[i];
     if (!active) {
       if (!ft.planted) {
         const nx = hx + r.x * ft.side * 0.15, nz = hz + r.z * ft.side * 0.15, k = 1 - Math.exp(-14 * dt);
         ft.x += (nx - ft.x) * k; ft.z += (nz - ft.z) * k; ft.h *= Math.exp(-14 * dt); ft.pitch = (ft.pitch || 0) * Math.exp(-10 * dt);
-        if (ft.h < 0.01 && Math.hypot(nx - ft.x, nz - ft.z) < 0.03) { ft.planted = true; ft.h = 0; }
+        if (ft.h < 0.01 && Math.hypot(nx - ft.x, nz - ft.z) < 0.03) { ft.planted = true; ft.h = 0; ft.yaw = p.heading; }
       }
       continue;
     }
     const ph = frac(p.cycle + i * 0.5);
     if (ph < beta) {
-      if (!ft.planted) { ft.x = ft.tx; ft.z = ft.tz; ft.h = 0; ft.planted = true; }
+      if (!ft.planted) { ft.x = ft.tx; ft.z = ft.tz; ft.h = 0; ft.planted = true; ft.yaw = p.heading; }
       ft.pitch = -0.55 * Math.min(1, sp / 5) * smooth(cl((ph / beta - 0.55) / 0.45, 0, 1));
     } else {
       if (ft.planted) { ft.planted = false; ft.fx = ft.x - hx; ft.fz = ft.z - hz; }
-      const s = (ph - beta) / (1 - beta), lead = (1 - ph) * Ts + beta * Ts * 0.5, lat = sp > 4 ? 0.07 : 0.14;
-      ft.tx = hx + p.vel.x * lead + r.x * ft.side * lat - p.acc.x * 0.022; ft.tz = hz + p.vel.z * lead + r.z * ft.side * lat - p.acc.z * 0.022;
+      const s = (ph - beta) / (1 - beta), lead = (1 - ph) * Ts + beta * Ts * 0.5, lat = shuffle ? 0.22 : sp > 4 ? 0.07 : 0.14;
+      ft.tx = hx + p.vel.x * lead + lx * ft.side * lat - p.acc.x * 0.022; ft.tz = hz + p.vel.z * lead + lz * ft.side * lat - p.acc.z * 0.022;
       const e = smooth(s), A = Math.min(1, sp / 6);
       const vdx = sp > 0.3 ? p.vel.x / sp : 0, vdz = sp > 0.3 ? p.vel.z / sp : 0, kick = 0.1 * A * Math.sin(Math.PI * Math.min(1, s * 1.8));
       ft.x = hx + lp(ft.fx, ft.tx - hx, e) - vdx * kick; ft.z = hz + lp(ft.fz, ft.tz - hz, e) - vdz * kick;
@@ -270,35 +277,52 @@ function ik2(root, target, l1, l2, hint) {
 const BODY = { thigh: 0.44, shin: 0.42, ankle: 0.1, uarm: 0.31, farm: 0.29, torso: 0.5 };
 function rotAbout(v, axis, ang) { const c = Math.cos(ang), sn = Math.sin(ang); return add3(add3(mul3(v, c), mul3(cross3(axis, v), sn)), mul3(axis, dot3(axis, v) * (1 - c))); }
 function poseBody(p, lookAt) {
-  const T = v2(p.lean.x + p.th.x + p.fakeLean.x, p.lean.z + p.th.z + p.fakeLean.z), tl = len2(T), a = Math.min(tl, 1.4);
+  // o: the animation layer's output for this frame (15_anim.js, written by ANIM.update in Play.updatePoses); null = the bare procedural pose
+  const AN = PHYS._.ANIM, o = AN && !AN.off && p.an ? p.an.o : null, B = o ? o.b : null;
+  const fw0 = p.fwd(), rw0 = p.right(), tf = B ? B[8] : 0, tr = B ? B[9] : 0;
+  const T = v2(p.lean.x + p.th.x + p.fakeLean.x + fw0.x * tf + rw0.x * tr, p.lean.z + p.th.z + p.fakeLean.z + fw0.z * tf + rw0.z * tr), tl = len2(T), a = Math.min(tl, 1.4);
   const dx = tl > 1e-5 ? T.x / tl : 0, dz = tl > 1e-5 ? T.z / tl : 0, U = V3(Math.sin(a) * dx, Math.cos(a), Math.sin(a) * dz);
-  const sp = len2(p.vel), run = p.upright(), bounce = run && p.moving ? 0.028 * Math.min(1, sp / 4) * Math.cos(4 * Math.PI * p.cycle) : 0;
-  // stance: three-point for linemen (hips low, back flat-ish), two-point for the rest; eased out over ~0.15 s after the snap (p.stK)
-  const stK = sstep(0, 1, p.stK || 0), st3 = p.stance3 ? stK : 0, st2 = p.stance3 ? 0 : stK, engaged = run && (p.bond || p.bondBy || p.hfOn || p.holdOn) ? 1 : 0;
+  const sp = len2(p.vel), run = p.upright(), bounce = B ? (run ? B[0] : 0) : run && p.moving ? 0.028 * Math.min(1, sp / 4) * Math.cos(4 * Math.PI * p.cycle) : 0;
+  // stance: three-point for linemen (hips low, back flat-ish), two-point for the rest; eased out over ~0.15 s after the snap (p.stK);
+  // before the snap the layer eases him down into it (o.st: getting set)
+  const stK = sstep(0, 1, p.stK || 0) * (o ? o.st : 1), st3 = p.stance3 ? stK : 0, st2 = p.stance3 ? 0 : stK, engaged = run && (p.bond || p.bondBy || p.hfOn || p.holdOn) ? 1 : 0;
   const S = p.size || 1, W = S * (p.girth || 1), pelvisH = (0.93 - 0.22 * p.crouch - Math.min(0.06, sp * 0.006) + bounce - 0.16 * st3 - 0.06 * st2 - 0.05 * engaged) * S;
   const f3 = V3(Math.sin(p.heading), 0, Math.cos(p.heading)), hinge = run ? (0.17 * p.crouch + 0.1 * st3) * S : 0;
-  const jy = run ? (p.jumpY || 0) : 0, pelvis = add3(add3(V3(p.p.x, (p.yOff || 0) + jy, p.p.z), mul3(U, pelvisH)), mul3(f3, -hinge));
-  const bend = !run ? (p.bal === 'rise' ? 0.6 : 0.38) : (0.85 * p.crouch + 0.014 * sp + (p.lungeT > 0 ? 0.55 : 0) + (p.truckT > 0 ? 0.35 : 0) + (p.wrapped ? 0.3 : 0) + 1.25 * st3 + 0.25 * st2 + 0.4 * engaged);
+  const jy = run ? (p.jumpY || 0) : 0, pelvis = add3(add3(V3(p.p.x, (p.yOff || 0) + jy, p.p.z), mul3(U, pelvisH)), mul3(f3, -hinge + (B && run ? B[1] * S : 0)));
+  const bend = !run ? (p.bal === 'rise' ? 0.6 : 0.38) + (B ? B[2] * 0.5 : 0) : (0.85 * p.crouch + 0.014 * sp + (p.lungeT > 0 ? 0.55 : 0) + (p.truckT > 0 ? 0.35 : 0) + (p.wrapped ? 0.3 : 0) + 1.25 * st3 + 0.25 * st2 + 0.4 * engaged + (B ? B[2] : 0));
   const tu = norm3(add3(U, mul3(f3, bend))), c1 = cross3(f3, tu); let rT;
   if (len3(c1) > 0.3) rT = norm3(c1); else { const rw = V3(-f3.z, 0, f3.x); rT = norm3(sub3(rw, mul3(tu, dot3(rw, tu)))); }
   if (p.headOffset) rT = norm3(rotAbout(rT, tu, -p.headOffset));
-  const twAmp = run && p.moving ? Math.min(0.17, 0.03 + sp * 0.015) : 0, tw = Math.cos(2 * Math.PI * p.cycle) * twAmp, ty = p.turnYaw || 0;
-  const rH = norm3(rotAbout(rT, tu, tw + ty)); let rS = norm3(rotAbout(rT, tu, -tw * 1.25 + ty * 0.55));
+  // hips and shoulders counter-rotate with the stride (the clips' hip / sh channels); a crossover turns the hips to the run (o.cross)
+  const ty = p.turnYaw || 0; let hipA, shA;
+  if (B) { hipA = (run ? B[5] + o.cross : 0) + ty; shA = (run ? B[4] : 0) + ty * 0.55; }
+  else { const twAmp = run && p.moving ? Math.min(0.17, 0.03 + sp * 0.015) : 0, tw = Math.cos(2 * Math.PI * p.cycle) * twAmp; hipA = tw + ty; shA = -tw * 1.25 + ty * 0.55; }
+  const rH = norm3(rotAbout(rT, tu, hipA)); let rS = norm3(rotAbout(rT, tu, shA));
   const fH = cross3(tu, rH), fT0 = cross3(tu, rS), spine = add3(pelvis, mul3(tu, BODY.torso * 0.5 * S));
-  const tuU = norm3(add3(add3(tu, mul3(fT0, p.flex.x)), mul3(rS, p.flex.z)));
+  const tuU = norm3(add3(add3(tu, mul3(fT0, p.flex.x)), mul3(rS, p.flex.z + (B ? B[3] : 0))));
   rS = norm3(rotAbout(sub3(rS, mul3(tuU, dot3(rS, tuU))), tuU, p.twist));
   const fT = cross3(tuU, rS), chest = add3(spine, mul3(tuU, BODY.torso * 0.5 * S)), neck = add3(chest, mul3(tuU, 0.1 * S));
   let hu = run ? norm3(add3(mul3(tuU, 0.4), V3(0, 0.6, 0))) : tuU; hu = norm3(add3(add3(hu, mul3(fT, p.nk.x)), mul3(rS, p.nk.z)));
-  let hf0 = V3(fT.x, run ? 0 : fT.y, fT.z);
-  if (lookAt && run) { const d = norm3(V3(lookAt.x - neck.x, 0, lookAt.z - neck.z)), fh = norm3(V3(fT.x, 0, fT.z)); hf0 = dot3(d, fh) > -0.2 ? norm3(add3(mul3(fh, 0.35), mul3(d, 0.65))) : fh; }
+  let hf0 = V3(fT.x, run ? 0 : fT.y, fT.z), pitch = 0;
+  if (o && run) {
+    // the gaze: a smoothed world yaw / pitch from the layer, turned within the neck's range of the chest (+ the clip's head channels)
+    const fh = norm3(V3(fT.x, 0, fT.z)), y0 = Math.atan2(fh.x, fh.z), rel = cl(wrapAng(o.lyaw - y0), -1.35, 1.35) * o.lw + B[7], ya = y0 + rel;
+    hf0 = V3(Math.sin(ya), 0, Math.cos(ya)); pitch = cl(o.lpit * o.lw + B[6], -0.75, 0.75);
+  } else if (o) pitch = cl(B[6], -0.6, 0.6);
+  else if (lookAt && run) { const d = norm3(V3(lookAt.x - neck.x, 0, lookAt.z - neck.z)), fh = norm3(V3(fT.x, 0, fT.z)); hf0 = dot3(d, fh) > -0.2 ? norm3(add3(mul3(fh, 0.35), mul3(d, 0.65))) : fh; }
   // engaged linemen put their head to one side of the man across from them instead of helmet-into-helmet
-  const hf = norm3(sub3(hf0, mul3(hu, dot3(hf0, hu)))), hr = cross3(hf, hu), head = add3(add3(add3(neck, mul3(hu, 0.15 * S)), mul3(hf, 0.03 * S)), mul3(rS, 0.085 * S * engaged));
+  let hf = norm3(sub3(hf0, mul3(hu, dot3(hf0, hu)))); const hr = cross3(hf, hu);
+  if (pitch) { const cp = Math.cos(pitch), sn = Math.sin(pitch), hu2 = norm3(add3(mul3(hu, cp), mul3(hf, sn))); hf = norm3(sub3(mul3(hf, cp), mul3(hu, sn))); hu = hu2; }
+  const head = add3(add3(add3(neck, mul3(hu, 0.15 * S)), mul3(hf, 0.03 * S)), mul3(rS, 0.085 * S * engaged));
   const sh = [add3(add3(chest, mul3(rS, 0.2 * W)), mul3(tuU, -0.03 * S)), add3(add3(chest, mul3(rS, -0.2 * W)), mul3(tuU, -0.03 * S))];
   const hips = [add3(add3(pelvis, mul3(rH, 0.1 * W)), mul3(tu, -0.03 * S)), add3(add3(pelvis, mul3(rH, -0.1 * W)), mul3(tu, -0.03 * S))];
-  const kneeHint = run ? add3(f3, mul3(fH, 0.3)) : add3(fH, V3(0, 0.05, 0));
+  const kf = o && Math.abs(o.cross) > 0.05 ? V3(Math.sin(p.heading + o.cross), 0, Math.cos(p.heading + o.cross)) : f3;      // knees point down the run
+  const kneeHint = run ? add3(kf, mul3(fH, 0.3)) : add3(fH, V3(0, 0.05, 0));
+  const fwK = o ? o.fw : 0, ff = o ? o.ff : null;
   const legs = p.feet.map((ft, i) => {
-    const pitch = ft.pitch || 0, prone = !run && fH.y < -0.3;
-    const target = V3(ft.x, BODY.ankle * S + ft.h + Math.max(0, -pitch) * 0.05 + (prone ? 0.2 : 0) + (run ? jy * (i ? 0.78 : 0.92) : (p.yOff || 0)), ft.z);
+    const pitch = fwK > 0 ? lp(ft.pitch || 0, ff[6 + i], fwK) : ft.pitch || 0, prone = !run && fH.y < -0.3;
+    const fx = fwK > 0 ? ft.x + (rw0.x * ft.side * ff[i * 3] + fw0.x * ff[i * 3 + 1]) * fwK : ft.x, fz = fwK > 0 ? ft.z + (rw0.z * ft.side * ff[i * 3] + fw0.z * ff[i * 3 + 1]) * fwK : ft.z;
+    const target = V3(fx, BODY.ankle * S + ft.h + (fwK > 0 ? ff[i * 3 + 2] * fwK : 0) + Math.max(0, -pitch) * 0.05 + (prone ? 0.2 : 0) + (run ? jy * (i ? 0.78 : 0.92) : (p.yOff || 0)), fz);
     let k = ik2(hips[i], target, BODY.thigh * S, BODY.shin * S, kneeHint);
     for (let it = 0; it < 6 && k.mid.y < 0.075; it++) { target.y += (0.075 - k.mid.y) * 1.6 + 0.01; k = ik2(hips[i], target, BODY.thigh * S, BODY.shin * S, kneeHint); }
     k.end.y = Math.max(k.end.y, 0.06);
@@ -306,37 +330,55 @@ function poseBody(p, lookAt) {
     const toe = add3(add3(k.end, mul3(fd, 0.16 * S)), V3(0, -0.055 * S * Math.cos(fp), 0)); toe.y = Math.max(toe.y, 0.03);
     return { hip: hips[i], knee: k.mid, ankle: k.end, toe, pitch };
   });
-  return { U, tu: tuU, tuL: tu, rT: rS, rH, fT, fH, f3, pelvis, spine, chest, neck, head, hu, hf, hr, sh, hips, legs, heading: p.heading };
+  return { U, tu: tuU, tuL: tu, rT: rS, rH, fT, fH, f3, pelvis, spine, chest, neck, head, hu, hf, hr, sh, hips, legs, heading: p.heading, stE: stK };
 }
 // arms: game is the Play (needs carrier, qb, ball, pass, thrown, poses, caps, players)
 function poseArms(p, J, game) {
   const sp = len2(p.vel), { tu, rT, fT, chest, sh, pelvis } = J, A = Math.min(1, sp / 8), arms = [];
   const fallDir = (() => { const t = len2(p.th); return t > 1e-3 ? V3(p.th.x / t, 0, p.th.z / t) : J.f3; })();
-  const c = game.carrier, B = game.ball;
+  const c = game.carrier, B = game.ball, AN = PHYS._.ANIM, o = AN && !AN.off && p.an ? p.an.o : null;
+  // a local (out, up, fwd) target from the shoulder in the torso frame, and an elbow hint the same way
+  const loc = (i, side, a, k) => add3(add3(add3(sh[i], mul3(rT, side * a[k] * (p.size || 1))), mul3(tu, a[k + 1] * (p.size || 1))), mul3(fT, a[k + 2] * (p.size || 1)));
+  const dirL = (side, a, k) => norm3(add3(add3(mul3(rT, side * a[k]), mul3(tu, a[k + 1])), mul3(fT, a[k + 2])));
   for (let i = 0; i < 2; i++) {
     const side = i === 0 ? 1 : -1;
-    let tgt, hint = norm3(add3(add3(mul3(fT, -0.7), mul3(tu, -0.5)), mul3(rT, side * 0.35)));
+    let tgt, hint = norm3(add3(add3(mul3(fT, -0.7), mul3(tu, -0.5)), mul3(rT, side * 0.35))), free = false;
     const isBallArm = p === c && B && B.state === 'held' && Math.sign(p.ballSideV || 1) === side && !(p === game.qb && game.pass && !game.thrown);
     const eta = B && B.state === 'air' ? B.T - B.t : 9;
     const reachBall = B && B.state === 'air' && B.land && p.upright() && eta < 0.55 && p !== game.qb && !p.ol && (B.target === p || Math.hypot(p.p.x - B.land.x, p.p.z - B.land.z) < (p.unit !== game.offUnit ? 1.8 : 2.2));
-    if (p === game.qb && game.pass && i === 0 && (p.windup > 0 || p.throwAnim > 0)) {
+    const cf = o && o.cf, ts = o && o.ts;
+    if (p === game.qb && game.pass && i === 0 && (p.windup > 0 || p.throwAnim > 0) && !o) {
       const k = p.windup > 0 ? 0 : smooth(Math.min(1, (1 - p.throwAnim / 0.45) * 2.2));
       const cocked = add3(add3(add3(sh[i], mul3(tu, 0.2)), mul3(fT, -0.2)), mul3(rT, 0.06)), through = add3(add3(add3(chest, mul3(fT, 0.5)), mul3(tu, -0.18)), mul3(rT, -0.18));
       tgt = add3(mul3(cocked, 1 - k), mul3(through, k)); hint = norm3(add3(mul3(rT, 0.7), mul3(tu, -0.3)));
     } else if (p === game.qb && game.pass && !game.thrown && c === p && p.upright()) {
       tgt = add3(add3(add3(chest, mul3(fT, 0.25)), mul3(tu, 0.03)), mul3(rT, side * 0.06)); hint = norm3(add3(mul3(tu, -0.7), mul3(rT, side * 0.5)));
-    } else if (reachBall) {      // hands to the ball (a defender swatting goes over the top of it)
-      const sw = p.unit !== game.offUnit && p.swatT > 0, bx = B.p.x + (sw ? 0 : rT.x * side * 0.08), bz = B.p.z + (sw ? 0 : rT.z * side * 0.08);
-      tgt = V3(bx, B.p.y + (sw ? (i === 0 ? 0.16 : -0.1) : -0.04), bz); hint = norm3(add3(mul3(tu, -0.5), mul3(rT, side * 0.6))); }
+    } else if (reachBall) {      // hands to the ball (a defender swatting goes over the top of it); the kind of catch shapes the hands
+      const sw = p.unit !== game.offUnit && p.swatT > 0, lat = sw ? 0 : cf && (cf.osh || cf.low) ? 0.06 : 0.08, bx = B.p.x + rT.x * side * lat, bz = B.p.z + rT.z * side * lat;
+      let dy = sw ? (i === 0 ? 0.16 : -0.1) : -0.04;
+      if (cf && !sw) {
+        if (cf.hi) { dy = 0.02; hint = norm3(add3(mul3(rT, side * 0.75), mul3(tu, 0.25))); }                      // high point: thumbs together, elbows out
+        else if (cf.osh || cf.low) { dy = -0.07; hint = norm3(add3(mul3(tu, -0.85), mul3(rT, side * 0.3))); }    // over the shoulder / low: pinkies together, palms up
+        else if (cf.body) { hint = norm3(add3(add3(mul3(tu, -0.9), mul3(rT, side * 0.25)), mul3(fT, -0.2))); }    // body catch: elbows in, the ball into the chest
+        else hint = norm3(add3(mul3(tu, -0.5), mul3(rT, side * 0.6)));
+        if (cf.bob) dy += 0.08 * Math.sin((game.t || 0) * 30 + i * 2.6);
+      } else hint = norm3(add3(mul3(tu, -0.5), mul3(rT, side * 0.6)));
+      tgt = V3(bx, B.p.y + dy, bz);
+      if (cf && cf.body && !sw) tgt = add3(mul3(tgt, 0.65), mul3(add3(add3(chest, mul3(fT, 0.22)), mul3(rT, side * 0.08)), 0.35)); }
     else if (isBallArm) { const bs = p.ballSideV; tgt = add3(add3(add3(chest, mul3(rT, bs * 0.13)), mul3(fT, 0.24)), mul3(tu, -0.15)); hint = norm3(add3(mul3(fT, -0.5), add3(mul3(tu, -0.8), mul3(rT, side * 0.2)))); }
-    else if (!p.upright()) { tgt = add3(add3(pelvis, mul3(fallDir, 0.8)), mul3(rT, side * 0.28)); tgt.y = 0.06; hint = norm3(add3(mul3(rT, side), mul3(tu, -0.3))); }
-    else if (p.stance3 && i === 0 && (p.stK || 0) > 0.5) { tgt = add3(sh[i], mul3(J.f3, 0.26)); tgt.y = 0.04; hint = norm3(add3(mul3(fT, -0.4), mul3(rT, 0.5))); }      // down hand on the turf
+    else if (!p.upright()) { tgt = add3(add3(pelvis, mul3(fallDir, 0.8)), mul3(rT, side * 0.28)); tgt.y = 0.06; hint = norm3(add3(mul3(rT, side), mul3(tu, -0.3))); free = p.bal !== 'down'; }
+    else if (p.stance3 && i === 0 && (J.stE ?? p.stK ?? 0) > 0.5) { tgt = add3(sh[i], mul3(J.f3, 0.26)); tgt.y = 0.04; hint = norm3(add3(mul3(fT, -0.4), mul3(rT, 0.5))); }      // down hand on the turf
     else if (p.stance && game.qb === p && game.phase === 'pre') { tgt = add3(add3(add3(chest, mul3(fT, 0.28)), mul3(tu, -0.08)), mul3(rT, side * 0.07)); hint = norm3(add3(mul3(tu, -0.7), mul3(rT, side * 0.5))); }   // QB: hands ready for the snap
-    else if ((p.stK || 0) > 0.5) { const L = J.legs[i]; tgt = add3(add3(mul3(add3(L.knee, L.hip), 0.5), mul3(J.fH, 0.08)), mul3(J.rH, side * 0.02)); hint = norm3(add3(mul3(rT, side), mul3(fT, -0.2))); }     // hands on the thighs / knee
+    else if ((J.stE ?? p.stK ?? 0) > 0.5) { const L = J.legs[i]; tgt = add3(add3(mul3(add3(L.knee, L.hip), 0.5), mul3(J.fH, 0.08)), mul3(J.rH, side * 0.02)); hint = norm3(add3(mul3(rT, side), mul3(fT, -0.2))); }     // hands on the thighs / knee
     else if (p === c && p.stiffT > 0 && p.stiffTarget) { const o = game.poses[p.stiffTarget.id]; tgt = o ? add3(o.chest, mul3(o.tu, 0.05)) : add3(sh[i], mul3(fT, 0.6)); hint = norm3(add3(mul3(tu, -1), mul3(rT, side * 0.3))); }
     else if ((p.wrapped || p.lungeT > 0) && c && p.unit !== c.unit) {
-      const o = game.poses[c.id], toC = norm3(V3(c.p.x - p.p.x, 0, c.p.z - p.p.z));
-      if (p.wrapped && o) { const s2 = Math.sign(dot3(rT, o.rT) || 1) * side, waist = add3(o.pelvis, mul3(o.tu, 0.2)); tgt = add3(add3(waist, mul3(o.rT, s2 * 0.25)), mul3(toC, 0.1)); }
+      const q = game.poses[c.id], toC = norm3(V3(c.p.x - p.p.x, 0, c.p.z - p.p.z)), near = (dot3(sub3(V3(c.p.x, 0, c.p.z), V3(p.p.x, 0, p.p.z)), rT) > 0) === (side > 0);
+      if (ts === 'dive' && q) { const L = q.legs[near ? 0 : 1] || q.legs[0]; tgt = add3(add3(L.knee, mul3(sub3(L.ankle, L.knee), 0.6)), mul3(toC, -0.05)); }   // at his legs
+      else if (p.wrapped && q) {
+        const s2 = Math.sign(dot3(rT, q.rT) || 1) * side, waist = add3(q.pelvis, mul3(q.tu, ts === 'arm' ? 0.42 : 0.2)); tgt = add3(add3(waist, mul3(q.rT, s2 * 0.25)), mul3(toC, 0.1));
+        if (ts === 'arm' && !near) { tgt = loc(i, side, o.la, i * 3); free = true; }        // an arm tackle: one arm on him, the other trails
+      }
+      else if (ts === 'shoulder' && near) tgt = add3(add3(sh[i], mul3(tu, -0.3)), mul3(fT, 0.12));    // the shoulder leads, that arm tucked
       else tgt = add3(add3(J.chest, mul3(fT, 0.55)), mul3(rT, side * 0.2));
       hint = norm3(add3(mul3(rT, side * 0.9), mul3(tu, -0.2)));
     } else if (p.upright() && (p.hfOn || p.grabOn || p.holdOn || (p.shoveT > 0 && p.shoveOn))) {
@@ -357,11 +399,22 @@ function poseArms(p, J, game) {
       { const reach = (BODY.uarm + BODY.farm) * (p.size || 1) * 0.82, d = sub3(tgt, sh[i]), dl = len3(d); if (dl > reach) tgt = add3(sh[i], mul3(d, reach / dl)); }
       hint = norm3(add3(add3(mul3(tu, -0.9), mul3(rT, side * 0.45)), mul3(fT, -0.2)));
     } else if (p.bal === 'stumble') { tgt = add3(add3(add3(sh[i], mul3(rT, side * 0.42)), mul3(tu, -0.12)), mul3(fT, 0.12)); hint = norm3(add3(mul3(tu, -0.6), mul3(fT, -0.4))); }
-    else if (p.unit !== game.offUnit && p.crouch > 0.28) { tgt = add3(add3(add3(chest, mul3(fT, 0.42)), mul3(rT, side * 0.16)), mul3(tu, -0.2)); hint = norm3(add3(add3(mul3(rT, side * 0.35), mul3(tu, -0.85)), mul3(fT, -0.15))); }
-    else if (p.celebrate) { const ph = Math.sin((game.t || 0) * 7 + i * 3); tgt = add3(add3(sh[i], mul3(tu, 0.5 + 0.1 * ph)), mul3(rT, side * 0.15)); hint = norm3(add3(mul3(rT, side), mul3(fT, -0.3))); }
+    else if (p.unit !== game.offUnit && p.crouch > 0.28) { tgt = add3(add3(add3(chest, mul3(fT, 0.42)), mul3(rT, side * 0.16)), mul3(tu, -0.2)); hint = norm3(add3(add3(mul3(rT, side * 0.35), mul3(tu, -0.85)), mul3(fT, -0.15))); free = true; }
+    else if (p.celebrate && !o) { const ph = Math.sin((game.t || 0) * 7 + i * 3); tgt = add3(add3(sh[i], mul3(tu, 0.5 + 0.1 * ph)), mul3(rT, side * 0.15)); hint = norm3(add3(mul3(rT, side), mul3(fT, -0.3))); }
+    else if (o) { tgt = loc(i, side, o.la, i * 3); hint = dirL(side, o.la, 6 + i * 3); free = true; }      // the locomotion cycle (walk / jog / run / sprint / backpedal / shuffle)
     else {
       const s = -side * Math.cos(2 * Math.PI * p.cycle) * (p.moving ? 1 : 0), fwdAmt = s > 0 ? 0.26 * s : 0.24 * s, up = s > 0 ? 0.2 * s : 0;
       tgt = add3(add3(add3(sh[i], mul3(fT, (0.08 + fwdAmt) * (0.35 + 0.65 * A))), mul3(tu, -0.4 + up * (0.4 + 0.6 * A))), mul3(rT, side * (0.02 - 0.05 * Math.max(0, s))));
+    }
+    if (o) {
+      // action clips over the free arms (a fall's brace, a pass set, the punch...), then world targets (the handoff, a hand up), hands on knees
+      const w = o.aw[i];
+      // forced clips (throw, pocket, celebrations...) own the arm whatever the chain said
+      if (w > 0.001 && (free || (o.force && !reachBall))) { const ct = loc(i, side, o.aa, i * 3), ch = dirL(side, o.aa, 6 + i * 3); tgt = add3(mul3(tgt, 1 - w), mul3(ct, w)); hint = norm3(add3(mul3(hint, 1 - w), mul3(ch, w))); }
+      if (o.ww[i] > 0 && o.wt[i]) { const w2 = o.ww[i]; tgt = add3(mul3(tgt, 1 - w2), mul3(o.wt[i], w2)); hint = norm3(add3(mul3(hint, 1 - w2), mul3(add3(mul3(rT, side * 0.6), mul3(tu, -0.6)), w2))); }
+      if (o.tired > 0 && free) { const L = J.legs[i], kt = add3(add3(add3(L.knee, mul3(J.fH, 0.07)), V3(0, 0.05, 0)), mul3(J.rH, side * 0.02)); tgt = add3(mul3(tgt, 1 - o.tired), mul3(kt, o.tired)); hint = norm3(add3(mul3(hint, 1 - o.tired), mul3(add3(mul3(rT, side), mul3(fT, -0.3)), o.tired))); }
+      // the punch: hands shoot from the chest to his pads when a block starts
+      if (o.punch < 1 && (p.bond || p.bondBy) && p.upright()) { const k = o.punch, cock = add3(add3(add3(chest, mul3(fT, 0.16)), mul3(tu, -0.14)), mul3(rT, side * 0.1)); tgt = add3(mul3(cock, 1 - k), mul3(tgt, k)); }
     }
     const others = game.near && game.near[p.id] ? game.near[p.id] : null;
     if (others && others.length) tgt = pushOut(tgt, others, 0.035);
