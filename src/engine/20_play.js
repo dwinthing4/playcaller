@@ -689,8 +689,9 @@ class Play {
     const antic = cl((awr - 62) / 110 + sm * 0.25, 0, 0.3);
     const ready = r => { const n = r.route ? r.route.length : 0; if (r.routeName === 'screen' || r.routeName === 'flat') return true; if (r.deepR && this.liveT < 2.05) return false; if (n <= 1) return this.liveT > (r.deepR ? 2.1 : 1.3); if (r.ri >= n - 1) return true;
       if (r.ri === n - 2 && antic > 0 && !r.deepR) { const w = r.route[n - 2]; return Math.hypot(w.x - r.p.x, w.z - r.p.z) < Math.max(0.5, len2(r.vel)) * antic; } return false; };
-    // a longer ball hangs in the air, so it needs a bigger window; a QB under duress sees less
-    const tryR = (r, th, any) => { if (!r || !r.upright() || (!any && !ready(r))) return false; const o = this.openness(q, r); if (o.d > this.maxThrow(q)) return false; const deepK = Math.max(0, o.d - 15) * 0.2; if (o.open >= th + deepK) { q.windup = wt; q.windTarget = r; q.throwAnim = 0.45; return true; } return false; };
+    // a longer ball hangs in the air, so it needs a bigger window; a QB under duress sees less. He reads the window with an error on every look (mis: less
+    // aware, and under pressure, he misjudges more; keep looking and he talks himself into a tight one: the forced ball, the pick). Sharper at the higher levels
+    const tryR = (r, th, any) => { if (!r || !r.upright() || (!any && !ready(r))) return false; const o = this.openness(q, r); if (o.d > this.maxThrow(q)) return false; const deepK = Math.max(0, o.d - 15) * 0.2, mis = cl((96 - awr) / 100, 0.05, 0.3) * (pressured ? 1.4 : 1) * cl(1 - sm * 2, 0.3, 1); if (o.open + this.gauss() * mis >= th + deepK) { q.windup = wt; q.windTarget = r; q.throwAnim = 0.45; return true; } return false; };
     if (op.name && /Screen/.test(op.name)) { const s = this.receivers.find(r => r.routeName === 'screen'); if (s && this.liveT > t0 + 0.25 && tryR(s, 0.6)) return; }
     if (idx < this.reads.main.length && !pressured) { if (tryR(this.reads.main[idx], need)) return; }
     if (pressured || idx >= this.reads.main.length) {
