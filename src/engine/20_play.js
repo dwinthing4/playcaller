@@ -674,10 +674,13 @@ class Play {
     // the drop sets the clock: quick game is out in ~1 s, a normal read starts after a full drop, deep shots and play action take longer
     if (this.quickGame === undefined) this.quickGame = !op.pa && !op.deep && this.receivers.every(r => !r.deepR);
     const t0 = (op.pa ? 1.75 : op.deep ? 1.55 : this.quickGame ? 0.95 : 1.3) + (80 - awr) / 160 - (this.showB ? 0.3 : 0) - sm * 0.2, rt = (0.5 + (85 - awr) / 200) * (1 - sm * 0.45);     // (showB: they showed blitz, he hurries it out)
-    if (!this.reads) { const rs = this.receivers.slice(), keys = Object.keys(op.routes || {}); rs.sort((a, b) => keys.indexOf(a.slot) - keys.indexOf(b.slot)); const check = rs.filter(r => ['RB', 'FB'].includes(r.slot) || /flat|drag|angle|screen/.test(r.routeName || '')); this.reads = { main: rs.filter(r => !check.includes(r)).slice(0, 3), check: check.length ? check : rs.slice(-1) }; }
     // his eyes: the deep middle at the top of the drop (reading the safeties), then the read he is on (where that man will be), then the checkdown
-    const idx0 = Math.floor((this.liveT - t0) / rt), main = this.reads.main, onR = this.liveT < t0 - 0.3 ? null : main[Math.max(0, idx0)] || this.reads.check[0] || main[main.length - 1];
-    if (onR && onR.upright()) { const f = this.predictRoute(onR, 0.35); q.eyes = v2(f.x, f.z); } else if (!onR) q.eyes = v2(lp(this.ballX, 0, 0.5), this.losZ + 15);
+    if (this.liveT < t0 - 0.3) { q.eyes = v2(lp(this.ballX, 0, 0.5), this.losZ + 15); return; }
+    // the read order is set when the reads start (a back who stayed in and then released by then is his checkdown)
+    const mkReads = () => { const rs = this.receivers.slice(), keys = Object.keys(op.routes || {}); rs.sort((a, b) => keys.indexOf(a.slot) - keys.indexOf(b.slot)); const check = rs.filter(r => ['RB', 'FB'].includes(r.slot) || /flat|drag|angle|screen/.test(r.routeName || '')); return { main: rs.filter(r => !check.includes(r)).slice(0, 3), check: check.length ? check : rs.slice(-1) }; };
+    const RD = this.reads || (this.liveT >= t0 ? (this.reads = mkReads()) : mkReads());
+    const idx0 = Math.floor((this.liveT - t0) / rt), main = RD.main, onR = main[Math.max(0, idx0)] || RD.check[0] || main[main.length - 1];
+    if (onR && onR.upright()) { const f = this.predictRoute(onR, 0.35); q.eyes = v2(f.x, f.z); }
     if (this.liveT < t0) return;
     const pr = this.rushDist(q), pressured = pr < 1.8, idx = idx0, need = -0.45 - awr / 400, wt = cl(0.3 - awr / 650, 0.12, 0.28);
     if (q.windup || this.D.some(d => d.wrapped)) return;
