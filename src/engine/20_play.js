@@ -738,7 +738,7 @@ class Play {
       for (const r of this.reads.main) if (tryR(r, pressured ? 0.2 : -0.3, false)) return;
       if (pressured && q.A.spd > 72 && this.r() < 0.025 * (q.A.spd - 60) / 20) { this.scramble = true; this.emit(`${q.name} takes off`, 'info'); return; }
       // nothing there: an aware QB feels the sack coming and throws it away, a raw one holds on and takes it; nobody forces it into coverage
-      if (this.liveT > 3.3 || pr < 1.2 - cl((awr - 60) / 200, 0, 0.18)) { if (q.bailT === undefined) q.bailT = this.r() < cl(0.7 + (awr - 75) / 60 + sm * 0.8, 0.15, 0.97) ? 0 : 9;     // (a calm one keeps looking a beat longer)
+      if (this.liveT > 3.45 || pr < 1.2 - cl((awr - 60) / 200, 0, 0.18)) { if (q.bailT === undefined) q.bailT = this.r() < cl(0.6 + (awr - 75) / 60 + sm * 0.8, 0.12, 0.93) ? 0 : 9;     // (a calm one keeps looking a beat longer)
         if (q.bailT === 0) { q.windup = wt; q.windTarget = 'away'; q.throwAnim = 0.45; } }
     }
   }
@@ -1421,7 +1421,7 @@ class Play {
     const skill = off ? p.hands : cl(0.35 + (A.hnd || 50) * 0.0058 + (p.tr.includes('ballhawk') ? 0.05 : 0), 0.3, 0.92);
     let D = tips * 0.3 + (1 - eyes) * 0.3 + Math.max(0, h.vm - 22) * 0.01 + low * 0.35 + (osh ? 0.05 : 0) + wet + this.env.cold * 0.02 + (p.layT > 0 || (p.diving && p.lungeT > 0) ? 0.08 : 0) + (B.tip && B.tip.by !== p ? 0.22 : 0) + (contest || 0);     // (a tipped ball tumbles, off its line: hard to pull in)
     if (p.tr.includes('hands') && off) D -= 0.03;
-    const out = { q: skill - D - 0.53, eyes, osh, low: low > 0.2, cen };
+    const out = { q: skill - D - (off ? 0.5 : 0.575), eyes, osh, low: low > 0.2, cen };      // (a DB's hands: plenty of his chances go off them, the way real picks get dropped)
     if (PHYS.dbg) PHYS.dbg.push({ who: p === B.target0 ? 'tgt' : off ? 'O' : 'D', q: out.q, cen, eyes, vm: h.vm, osh, low: low > 0.2, contest: contest || 0 });
     return out;
   }
@@ -2064,7 +2064,7 @@ class Play {
     if (second) load += (120 + 2.5 * d.A.tak + 1.5 * d.A.str) * (0.4 + 0.6 * atBall) * (st === 'arm' || st === 'wrap' ? 1.2 : 0.8);       // the second man in goes for the ball
     const covered = !pocketQB && !(c.stiffT > 0) && blind < 0.5 && (this.wrapCount > 0 || !!this.nearestFoe(c, 1.8));                     // two hands on it when he sees it coming
     let hold = HOLD_K * (330 + 4.2 * c.A.car + 1.6 * c.A.str) * (covered ? 1.35 : 1) * (c.secureT > 0 ? 0.95 : 1) * (this.env.wet ? 0.82 : 1) * (1 - this.env.cold * 0.06);
-    if (pocketQB) { hold *= c.windup > 0 ? 0.35 : blind > 0.3 ? 0.45 : 0.7;      // the ball out in one hand, away from his body
+    if (pocketQB) { hold *= c.windup > 0 ? 0.4 : blind > 0.3 ? 0.5 : 0.75;      // the ball out in one hand, away from his body
       load += (110 + 2.0 * (d.A.pow || d.A.str)) * (0.3 + 0.7 * blind) * (0.5 + 0.5 * side) * (c.windup > 0 ? 1.3 : 1) * (d.diving ? 0.5 : 1); }     // the rusher chops at the ball
     const x = load * (1 + this.gauss() * 0.1) / hold; if (PHYS.dbgF) PHYS.dbgF.push({ x, k: pocketQB ? 'qb' : this.catcher === c ? 'rec' : 'run', J, second });
     if (x > 1) { this.fumble(n, J); return true; }
