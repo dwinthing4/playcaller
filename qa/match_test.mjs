@@ -15,7 +15,7 @@ page.on('pageerror', e => errs.push('pageerror: ' + e.message + '\n' + (e.stack 
 page.on('console', m => { if (m.type() === 'error' && !/fonts\.g|ERR_|net::/.test(m.text())) errs.push('console: ' + m.text()); });
 await page.goto('file:///' + path.join(root, 'dist', 'playcaller.html').replace(/\\/g, '/')); await page.waitForTimeout(500);
 await page.evaluate(() => { NG.slot = 1; NG.qlen = 60; createLeague(); pickTeam(L.teams[5].id); });
-const G = () => page.evaluate(() => { const g = MATCH._G; if (!g) return null; const pl = g.play; return { stage: g.stage, ready: g.ready, q: g.q, clock: g.clock, down: g.down, yl: g.yl, poss: g.poss, user: g.user, score: g.score, side: g.userSide, phase: pl && pl.phase, sheet: !!document.querySelector('.sheet.show'), over: g.over, pat: !!g.pat, kick: !!g.kickCb, sim: g.sim }; });
+const G = () => page.evaluate(() => { const g = MATCH._G; if (!g) return null; const pl = g.play; return { stage: g.stage, ready: g.ready, q: g.q, clock: g.clock, down: g.down, yl: g.yl, poss: g.poss, user: g.user, score: g.score, side: g.userSide, phase: pl && pl.phase, sheet: !!document.querySelector('.sheet.show'), over: g.over, pat: !!g.pat, kick: !!g.kickCb, kbar: !!(g.kpow || g.kaim), sim: g.sim }; });
 let shotN = 0; const shot = async name => page.screenshot({ path: path.join(shots, `${which}_${String(shotN++).padStart(2, '0')}_${name}.png`) });
 const t0 = Date.now();
 await page.evaluate(() => startUserGame('play'));
@@ -36,6 +36,7 @@ while (plays < 14 && stuck < 120) {
     await page.waitForTimeout(400); continue;
   }
   if (g.kick) { await shot('kickmeter'); await page.click('#mK'); await page.waitForTimeout(800); continue; }
+  if (g.kbar) { if (!seen.has('kbar')) { seen.add('kbar'); await shot('kickbar'); } await page.waitForTimeout(500); await page.click('[data-kick]').catch(() => page.evaluate(() => { const g = MATCH._G; if (g && g.kpow) g.kpow(); })); await page.waitForTimeout(800); continue; }
   if (g.stage === 'pre' && g.phase === 'pre') {
     if (!seen.has('pre' + g.side)) { seen.add('pre' + g.side); await shot('presnap_' + g.side); }
     if (g.side === 'O') { const b = await page.$('[data-a="snap"]'); if (b) await b.click(); }
