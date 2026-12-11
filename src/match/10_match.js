@@ -421,6 +421,7 @@ function kickScene(kind, tid) {
   const sv = [G.poss, G.yl, G.ballX]; G.poss = tid; if (kind === 'xp') { G.yl = 85; G.ballX = 0; }
   const opts = buildOpts(op, dp, false, true); opts.userSide = null; [G.poss, G.yl, G.ballX] = sv;
   let pl; try { pl = new PHYS.Play(opts); } catch (e) { return null; }
+  pl.kick = kind;      // the officials line up for a kick (render/25_officials)
   G.play = pl; G.userSide = null; actsFor('none'); R3D.overlay(null); el.say.classList.remove('show');
   R3D.setPlayers(pl, u => TM(u === 'O' ? tid : opp(tid)), u => G.kits[u === 'O' ? tid : opp(tid)] || {}); R3D.setField(TM(tid), TM(opp(tid)), G.H, opts.losZ, opts.losZ, true, 1);
   const los = opts.losZ, x0 = opts.ballX;
@@ -434,7 +435,7 @@ function kickVisual(kind, tid, info, done) {
   else if (info.end) { end = info.end; apex = 4 + (info.dist || 30) * 0.08; dur = 0.95 + (info.dist || 30) / 55; }
   else { const short = info.miss === 'short'; end = info.good ? { x: x0 * 0.2 + rnd(-1.6, 1.6), y: 5 + rnd(0, 3), z: posts + 5 } : short ? { x: x0 * 0.3, y: 0.3, z: posts - 2 } : { x: (info.miss === 'wide left' ? 1 : -1) * rnd(3.4, 5.5), y: 4.5, z: posts + 5 };
     apex = 4 + (info.dist || 30) * 0.08; dur = 0.95 + (info.dist || 30) / 55; }
-  G.stage = 'kick'; G.kickAnim = { t: 0, dur, start, end, apex, kind, done, pl };
+  pl.kickGood = !!info.good; G.stage = 'kick'; G.kickAnim = { t: 0, dur, start, end, apex, kind, done, pl };
 }
 // kickoff: the ball flies from the kicking team's 35 deep toward the return man; the stand-in "play" holds no players
 function kickoffVisual(kicker, landYds, done, endX) {
@@ -843,6 +844,7 @@ function refCall(f, o, status) {
   el.ref.innerHTML = `<div class="rt"><span class="fl">FLAG</span><b>${esc(P0.n)}</b></div><div class="rs">${esc(T.abbr)} ${unit}${p ? ` · #${p.num} ${esc(pnm(f.pid))}` : ''}</div>${f.what ? `<div class="rw">${esc(f.what)}</div>` : ''}${line ? `<div class="rl ${status}">${esc(line)}${status === 'accepted' ? ' · <em>accepted</em>' : ''}</div>` : ''}`;
   el.ref.style.setProperty('--rc', T.c1 || '#333'); el.ref.classList.remove('show'); void el.ref.offsetWidth; el.ref.classList.add('show');
   clearTimeout(refT); refT = setTimeout(() => el.ref && el.ref.classList.remove('show'), 3400); buzz(25);
+  if (glOk && R3D.signal) R3D.signal('pen', { code: f.code, off: G.retPlay ? f.by === G.retPlay.recv : f.by === G.poss, status });      // the referee's signal on the field (render/25_officials)
 }
 // take the penalty or the play: your call when it matters (the coordinator's pick is starred)
 function penChoice(f, ac, st, rec, done) {

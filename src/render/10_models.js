@@ -81,8 +81,10 @@ function skeleton(bp) {
 }
 const PADS = { speed: { box: [0.112, 0.05, 0.138, 0.045, 0.22], capY: 1.505, capX: 0.012, cap: [0.118, 0.063, 0.142], arch: [0.20, 0.092, 0.152], archY: 1.475, plate: 1, sl: 0.082, slT: 0.30, roll: 0, stripes: 2, hole: 1 },
   sleek: { cap: [0.10, 0.052, 0.13], capY: 1.512, capX: -0.004, arch: [0.185, 0.08, 0.145], archY: 1.47, plate: 0.75, sl: 0.072, slT: 0.25, roll: 0, stripes: 1, hole: 0.96 },
-  trench: { capY: 1.508, capX: 0.035, cap: [0.108, 0.056, 0.13], arch: [0.175, 0.098, 0.156], archY: 1.48, plate: 1.1, sl: 0.088, slT: 0.27, roll: 1, stripes: 0, hole: 1.1 } };
-// o: {heightIn, weightLb, muscle, pads:'speed'|'sleek'|'trench', arms:{L:{item,wrist},R:{item,wrist}}, spats, res}
+  trench: { capY: 1.508, capX: 0.035, cap: [0.108, 0.056, 0.13], arch: [0.175, 0.098, 0.156], archY: 1.48, plate: 1.1, sl: 0.088, slT: 0.27, roll: 1, stripes: 0, hole: 1.1 },
+  // officials and sideline crews: no pads, a shirt over natural shoulders (a soft trapezius line, rounded deltoids, short loose sleeves)
+  ref: { capY: 1.468, capX: -0.004, cap: [0.07, 0.05, 0.082], arch: [0.165, 0.052, 0.112], archY: 1.44, plate: 0.25, sl: 0.07, slT: 0.5, roll: 0, stripes: 0, hole: 0.78 } };
+// o: {heightIn, weightLb, muscle, pads:'speed'|'sleek'|'trench'|'ref', arms:{L:{item,wrist},R:{item,wrist}}, spats, res}
 function makeBodyModel(o) {
   const PS = PADS[o.pads || 'speed'], bp = bodyParams(o), { H, g, m, fat } = bp, J = skeleton(bp), Rg = H * g, mf = 0.85 + 0.3 * m, Y = v => v * H, prims = [], add = p => { prims.push(p); return p; }, belt = Y(1.045);
   const cJ = SLOT(0), cT = SLOT(1), cP = SLOT(2), cS = SLOT(4), cSk = SLOT(5), cGl = SLOT(6), cCl = SLOT(7), cSo = SLOT(8), cSpat = SLOT(9), cBelt = SLOT(10), cAnk = SLOT(11), cRoll = SLOT(14), cPalm = SLOT(27), cCuff = SLOT(28), cAcc = SLOT(29);
