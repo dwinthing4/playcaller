@@ -1,5 +1,6 @@
 // Controls + camera test with a real mouse: click the field to snap, drag back to aim and throw, drag forward to run,
-// the pocket stick, the camera panel (views, height, zoom, wheel) and the defense view (no flip). Screenshots in qa/shots/controls.
+// the pocket stick, the camera panel (views, height, zoom, wheel) and the defense view (no flip); pass touch (flick = bullet,
+// hold still = lob), sprint (drag far out / Shift), the defense tackle buttons (Tackle / Hit / Dive). Screenshots in qa/shots/controls.
 // run: node tools/build.mjs && node qa/controls_test.mjs [desk|phone]
 import { chromium } from 'playwright-core';
 import fs from 'fs'; import path from 'path'; import os from 'os';
@@ -26,8 +27,9 @@ await page.click('#mKick');
 // pick a play of a given type from the call sheet
 const callPlay = async type => page.evaluate(t => { const cards = [...document.querySelectorAll('.sheet .pc[data-id]')]; const pick = cards.find(c => { const p = L.plays.find(x => x.id === c.dataset.id); return p && (!t || p.type === t); }) || cards[0]; if (pick) pick.click(); return !!pick; }, type);
 const camState = () => page.evaluate(() => { const b = R3D.basis(); return { fz: b.fz, fx: b.fx, cam: Object.assign({}, R3D.cam) }; });
-let did = { def: false, pass1: false, run1: false, joy: false, panel: false }, guard = 0;
-while (guard++ < 400 && !(did.pass1 && did.run1 && did.joy && did.def && did.panel)) {
+let did = { def: false, pass1: false, run1: false, joy: false, panel: false, flick: false, lob: false, dctl: false }, guard = 0;
+const touchNow = () => page.evaluate(() => { const pl = MATCH._G.play; return pl.ball && pl.ball.touch != null ? pl.ball.touch : pl.qb.windTarget && pl.qb.windTarget.touch; });
+while (guard++ < 500 && !(did.pass1 && did.run1 && did.joy && did.def && did.panel && did.flick && did.lob && did.dctl)) {
   const g = await G(); if (!g || g.over) break;
   if (g.kick) { await page.click('#mK').catch(() => { }); await wait(700); continue; }
   if (g.kbar) { await page.keyboard.press('Space'); await wait(700); continue; }
@@ -36,6 +38,15 @@ while (guard++ < 400 && !(did.pass1 && did.run1 && did.joy && did.def && did.pan
     if (g.sheet === 'O') { const four = await page.$('[data-act="punt"]'); if (four && (await G()).stage === 'call' && await page.evaluate(() => MATCH._G.down === 4)) { await page.click('[data-act="punt"]'); await wait(400); continue; } await callPlay('pass'); }
     else await callPlay(null);
     await wait(500); continue;
+  }
+  if (g.stage === 'live' && g.side === 'D' && !did.dctl && g.liveT > 0.6 && g.air !== 'air') {     // defense: the tackle buttons and the sprint
+    const vis = await page.evaluate(() => ['tackle', 'hit', 'dive'].every(a => { const b = document.querySelector(`#gui .acts [data-a=${a}]`); return b && b.offsetWidth > 0; }));
+    if (vis) { await shot('defense_tackle_buttons'); check(true, 'defense shows Tackle / Hit / Dive');
+      await page.click('#gui .acts [data-a=hit]', { timeout: 2000 }).catch(() => { }); const t = await page.evaluate(() => { const pl = MATCH._G.play; return pl.input.tackle || (pl.userD && pl.userD.tkStyle); });
+      check(t === 'hit' || t === 'shoulder', `Hit button asks for the big hit (${t})`);
+      await page.keyboard.down('ShiftLeft'); await page.keyboard.down('KeyW'); await wait(250); const sp = await page.evaluate(() => MATCH._G.play.input.sprint); await page.keyboard.up('KeyW'); await page.keyboard.up('ShiftLeft');
+      check(sp === true, 'Shift + WASD sprints'); did.dctl = true; }
+    await wait(200); continue;
   }
   if (g.stage === 'pre' && g.phase === 'pre') {
     if (g.side === 'D' && !did.def) {
@@ -70,11 +81,23 @@ while (guard++ < 400 && !(did.pass1 && did.run1 && did.joy && did.def && did.pan
         await wait(200); await shot('ball_in_air');
         did.pass1 = could; await wait(2500); continue;
       }
+      if (!did.flick) {     // a quick flick: a bullet
+        const sx = vw * 0.55, sy = vh * 0.45; await page.mouse.move(sx, sy); await page.mouse.down(); await page.mouse.move(sx - 10, sy + 60, { steps: 2 }); await page.mouse.move(sx - 20, sy + 130, { steps: 2 });
+        const could = await page.evaluate(() => MATCH._G.play.canThrow()); await page.mouse.up(); await wait(120);
+        if (could) { const t = await touchNow(); check(t != null && t < 0.15, `a flick throws a bullet (touch ${t})`); } did.flick = could; await wait(2500); continue;
+      }
+      if (!did.lob) {     // hold the aim still: the arc rises into a lob
+        const sx = vw * 0.55, sy = vh * 0.45; await page.mouse.move(sx, sy); await page.mouse.down(); await page.mouse.move(sx - 20, sy + 150, { steps: 8 }); await wait(1300); await shot('aim_lob');
+        const could = await page.evaluate(() => MATCH._G.play.canThrow()); await page.mouse.up(); await wait(200);
+        if (could) { const t = await touchNow(); check(t > 0.6, `holding the aim still lofts a lob (touch ${t})`); } did.lob = could; await wait(2500); continue;
+      }
       if (!did.run1) {
         // drag toward the defense: the QB tucks it and runs where you drag
         const sx = vw * 0.5, sy = vh * 0.6; await page.mouse.move(sx, sy); await page.mouse.down(); await page.mouse.move(sx + 10, sy - 90, { steps: 8 });
         const gr = await G(), z0 = gr.qbz; check(!gr.aim, 'dragging forward does not aim a throw');
         let best = -9, g3 = gr; for (let k = 0; k < 10; k++) { await wait(220); g3 = await G(); if (g3.qbz != null) best = Math.max(best, g3.qbz - z0); if (g3.scramble) break; }
+        const spr = await page.evaluate(() => MATCH._G.play.input.sprint); await page.mouse.move(sx + 10, sy - 140, { steps: 4 }); await wait(150); const spr2 = await page.evaluate(() => MATCH._G.play.input.sprint);
+        check(spr2 === true, `dragging far out sprints (${spr} -> ${spr2})`);
         await shot('qb_run'); await page.mouse.up();
         check(!g3.thrown && (best > 2 || g3.scramble), `dragging forward makes the QB run (moved ${best.toFixed(1)} m upfield, scramble=${g3.scramble})`);
         did.run1 = true; await wait(2500); continue;

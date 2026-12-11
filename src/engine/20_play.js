@@ -5,7 +5,7 @@
 (() => {
 const { G, DT, FIELD, latM, v2, len2, cl, lp, smooth, sstep, V3, add3, sub3, mul3, dot3, norm3, wrapAng, physFrom, Player, slewHeading, locomote, startFall, balance, gait, hitBody, bodyDynamics, bodyOverlap, quickCaps, poseBody, poseArms } = PHYS._;
 const OLS = { LT: 1, LG: 1, C: 1, RG: 1, RT: 1 };
-const HOLD_K = 0.7;     // carry security scale (stripCheck): sets the fumble rate
+const HOLD_K = 0.82;     // carry security scale (stripCheck): sets the fumble rate
 // iq: how smart the defense playing against the user is (angles, leverage, not biting on a jab, adjusting to what he keeps doing). CPU vs CPU and your own teammates use pro.
 const DIFF = { rookie: { ai: -6, user: 6, react: 0.08, tk: -0.06, iq: 0.55 }, pro: { ai: 0, user: 0, react: 0, tk: 0, iq: 0.85 }, allpro: { ai: 4, user: 0, react: -0.03, tk: 0.04, iq: 1 }, legend: { ai: 8, user: -2, react: -0.06, tk: 0.08, iq: 1.1 } };
 
@@ -536,9 +536,10 @@ class Play {
     if (p.lungeT > 0) { locomote(p, p.lungeVel, dt, env, { lunge: true }); slewHeading(p, Math.atan2(p.lungeDir.x, p.lungeDir.z), 8, dt); return; }
     let des;
     const qbPocket = p === this.qb && this.pass && !this.thrown && !this.scramble, dm = p !== this.carrier && (this.carrier ? this.carrier.unit !== p.unit : p.unit === 'D');
-    if (m > 0.15) des = v2(inp.x / Math.max(1, m) * p.vmax * Math.min(1, m * 1.25), inp.z / Math.max(1, m) * p.vmax * Math.min(1, m * 1.25));
+    const spd = this.userPace(p, inp, m, dt);
+    if (m > 0.15) des = v2(inp.x / Math.max(1, m) * p.vmax * Math.min(1, m * 1.25) * spd, inp.z / Math.max(1, m) * p.vmax * Math.min(1, m * 1.25) * spd);
     else if (qbPocket) { if (this.qbStartZ === undefined) this.qbStartZ = p.p.z; if (!this.qbSetZ) this.qbSetZ = this.qbStartZ < this.losZ - 3.5 ? (this.losZ - this.qbStartZ) + 1.6 : 6.4; const dz = (this.losZ - this.qbSetZ) - p.p.z; des = Math.abs(dz) > 0.25 && this.liveT < 1.6 ? v2(0, Math.sign(dz) * Math.min(5.5, Math.abs(dz) * 4)) : v2(); }
-    else if (p === this.carrier) { const sp = len2(p.vel), dz = p.unit === 'O' ? 1 : -1; des = sp > 2 ? v2(p.vel.x / sp * p.vmax * 0.35, dz * p.vmax) : v2(0, dz * p.vmax); }  // let go = keep running downfield
+    else if (p === this.carrier) { const sp = len2(p.vel), dz = p.unit === 'O' ? 1 : -1; des = sp > 2 ? v2(p.vel.x / sp * p.vmax * 0.35 * spd, dz * p.vmax * spd) : v2(0, dz * p.vmax * spd); }  // let go = keep running downfield
     else des = v2();
     if (p === this.carrier) this.applyMoves(p, inp, des);
     if (p.jukeT > 0) { des = v2(p.vel.x * 0.55 + p.jukeDir.x * 4.5, p.vel.z * 0.55 + p.jukeDir.z * 4.5); const k = Math.sin(Math.PI * (1 - p.jukeT / 0.24)); p.fakeLean = v2(p.jukeDir.x * 0.28 * k, p.jukeDir.z * 0.28 * k); } else p.fakeLean = v2();
@@ -551,6 +552,15 @@ class Play {
     if (dm && near && near.dist < 1.7 && this.carrier && near.d === this.carrier && p.cooldown <= 0 && !p.engaged && !p.bondBy && !(p.lungeT > 0) && this.facing(p, this.carrier) > -0.25) this.startLunge(p, this.carrier, false, 'wrap');
     if (inp.tackle && dm) this.userTackle(p);
     this.faceMove(p, dt, qbPocket);
+  }
+  // run speed under your thumb: the stick sets it (a light push is a jog, a full push a hard run); flat out is the Sprint (Shift, or the
+  // stick pushed out past its ring), and a sprint burns his wind: about five seconds of it, then he is back to a hard run until he gets it back
+  userPace(p, inp, m, dt) {
+    if (p.stam == null) p.stam = 1;
+    const want = !!inp.sprint && m > 0.5;
+    if (want && len2(p.vel) > p.vmax * 0.8) p.stam = Math.max(0, p.stam - dt / 5.5); else if (!want) p.stam = Math.min(1, p.stam + dt * 0.12);
+    p.sprinting = want && p.stam > 0.02;
+    return want ? 0.92 + 0.08 * cl(p.stam / 0.3, 0, 1) : 0.92;
   }
   faceMove(p, dt, qbPocket) {
     if (!p.upright()) return;
@@ -666,7 +676,7 @@ class Play {
     if (!this.windSpot && q.windTarget && q.windTarget !== 'away' && q.windTarget.p) { const r = q.windTarget, d0 = Math.hypot(r.p.x - q.p.x, r.p.z - q.p.z); this.windSpot = this.predictRoute(r, d0 / (q.arm * 0.9) + q.windup); this.windT = this.t; }
     if (!q.handsSeen && q.windTarget !== 'away') { q.handsSeen = true; this.handsUp(q); }
     q.windup -= dt; q.vel.x *= Math.exp(-dt * 6); q.vel.z *= Math.exp(-dt * 6);
-    if (q.windup <= 0) { q.windup = 0; if (q.windTarget === 'away') this.throwAway(q); else if (q.windTarget && q.windTarget.spot) this.launchSpot(q.windTarget.p); else if (q.windTarget) this.launch(q.windTarget); }
+    if (q.windup <= 0) { q.windup = 0; if (q.windTarget === 'away') this.throwAway(q); else if (q.windTarget && q.windTarget.spot) this.launchSpot({ x: q.windTarget.p.x, z: q.windTarget.p.z, touch: q.windTarget.touch }); else if (q.windTarget) this.launch(q.windTarget); }
   }
   // the closest free rusher (m): how much time the QB thinks he has (pressureOn below is the 0..1 pressure that shakes his throw)
   rushDist(q) { let m = 99; for (const d of this.D) { if (d.bondBy || !d.upright()) continue; m = Math.min(m, Math.hypot(d.p.x - q.p.x, d.p.z - q.p.z)); } return m; }
@@ -1289,7 +1299,8 @@ class Play {
     for (const p of this.players) {
       if ((p === this.passer && B.t < 0.45) || p.noTouchT > this.t) continue;
       const qx = B.p.x - p.p.x, qz = B.p.z - p.p.z; if (qx * qx + qz * qz > 6.5) continue;
-      const g = this.reachGeo(p), A = p.ol && p.unit === 'O' ? Math.min(g.A, 0.32) : g.A;      // linemen are not eligible: they only get in its way
+      const g = this.reachGeo(p); let A = p.ol && p.unit === 'O' ? Math.min(g.A, 0.32) : g.A;      // linemen are not eligible: they only get in its way
+      if (p.unit === 'D' && !g.body && !(p.swatT > 0) && !(p.layT > 0)) A = 0.3 + (A - 0.3) * cl(0.35 + 0.65 * cl((p.eyeT || 0) / 0.3, 0, 1) * this.seeBall(p, B), 0, 1);     // a man not looking for it only has his body in the way
       const rx = B.p.x - g.c.x, ry = B.p.y - g.c.y, rz = B.p.z - g.c.z, vx = B.v.x - p.vel.x, vy = B.v.y, vz = B.v.z - p.vel.z, vv = vx * vx + vy * vy + vz * vz || 1e-9, vm = Math.sqrt(vv);
       const tc = -(rx * vx + ry * vy + rz * vz) / vv, ex = rx + vx * tc, ey = ry + vy * tc, ez = rz + vz * tc, dmin = Math.hypot(ex, ey, ez); if (dmin >= A) continue;
       const half = Math.sqrt(A * A - dmin * dmin) / vm, te = tc - half; if (te > 0 || tc + half < -dt * 1.5) continue;      // not there yet / gone past him
@@ -1307,10 +1318,10 @@ class Play {
   catchQ(h, contest) {
     const p = h.p, B = this.ball, A = p.A, S = p.size || 1, off = p.unit === 'O', see = this.seeBall(p, B, true), ready = cl((p.eyeT || 0) / 0.3, 0, 1), eyes = ready * (0.35 + 0.65 * see);
     const cen = cl(1 - h.dmin / h.A, 0, 1), tips = cl((h.dmin - 0.42 * S) / Math.max(0.1, h.A - 0.42 * S), 0, 1), low = Math.max(0, 0.75 * S - B.p.y), osh = see < 0.55 && !(p.layT > 0), wet = this.env.wet ? (this.env.snow ? 0.05 : 0.04) : 0;
-    const skill = off ? p.hands : cl(0.33 + (A.hnd || 50) * 0.0058 + (p.tr.includes('ballhawk') ? 0.05 : 0), 0.3, 0.92);
+    const skill = off ? p.hands : cl(0.36 + (A.hnd || 50) * 0.0058 + (p.tr.includes('ballhawk') ? 0.05 : 0), 0.3, 0.92);
     let D = tips * 0.3 + (1 - eyes) * 0.3 + Math.max(0, h.vm - 22) * 0.01 + low * 0.35 + (osh ? 0.05 : 0) + wet + this.env.cold * 0.02 + (p.layT > 0 || (p.diving && p.lungeT > 0) ? 0.08 : 0) + (contest || 0);
     if (p.tr.includes('hands') && off) D -= 0.03;
-    const out = { q: skill - D - 0.585, eyes, osh, low: low > 0.2, cen };
+    const out = { q: skill - D - 0.56, eyes, osh, low: low > 0.2, cen };
     if (PHYS.dbg) PHYS.dbg.push({ who: p === B.target0 ? 'tgt' : off ? 'O' : 'D', q: out.q, cen, eyes, vm: h.vm, osh, low: low > 0.2, contest: contest || 0 });
     return out;
   }
@@ -1951,7 +1962,8 @@ class Play {
     if (second) load += (120 + 2.5 * d.A.tak + 1.5 * d.A.str) * (0.4 + 0.6 * atBall) * (st === 'arm' || st === 'wrap' ? 1.2 : 0.8);       // the second man in goes for the ball
     const covered = !pocketQB && !(c.stiffT > 0) && blind < 0.5 && (this.wrapCount > 0 || !!this.nearestFoe(c, 1.8));                     // two hands on it when he sees it coming
     let hold = HOLD_K * (330 + 4.2 * c.A.car + 1.6 * c.A.str) * (covered ? 1.35 : 1) * (c.secureT > 0 ? 0.85 : 1) * (this.env.wet ? 0.82 : 1) * (1 - this.env.cold * 0.06);
-    if (pocketQB) hold *= c.windup > 0 ? 0.2 : blind > 0.3 ? 0.27 : 0.4;      // the ball out in one hand, away from his body
+    if (pocketQB) { hold *= c.windup > 0 ? 0.35 : blind > 0.3 ? 0.45 : 0.7;      // the ball out in one hand, away from his body
+      load += (150 + 2.2 * (d.A.pow || d.A.str)) * (0.3 + 0.7 * blind) * (0.5 + 0.5 * side) * (c.windup > 0 ? 1.3 : 1) * (d.diving ? 0.5 : 1); }     // the rusher chops at the ball
     const x = load * (1 + this.gauss() * 0.1) / hold; if (PHYS.dbgF) PHYS.dbgF.push({ x, k: pocketQB ? 'qb' : this.catcher === c ? 'rec' : 'run', J, second });
     if (x > 1) { this.fumble(n, J); return true; }
     return false;

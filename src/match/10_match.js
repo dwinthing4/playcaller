@@ -960,6 +960,7 @@ function hudFrame() {
   if (pl && pl.events.length < G.lastEv) G.lastEv = pl.events.length;
   // context controls + receiver bubbles
   actsFor(ctxKey());
+  if (actKey === 'dBlk' && pl && pl.shedCue) { const cue = pl.shedCue(pl.userD); for (const b of el.acts.querySelectorAll('[data-a=swim],[data-a=rip],[data-a=bull]')) b.classList.toggle('hot', !!(cue && cue.win && cue.ok && b.dataset.a === cue.best)); }
   bubbles(); pchip();
   if (pl && G.stage === 'live' && pl.flagEv && pl.flagEv.length > (G.fev || 0)) flagWatch(pl);
   condHud();
@@ -1055,6 +1056,7 @@ function ctxKey() {
     if (!pl.pass && !pl.handed && !pl.qbRun && pl.ball.state !== 'loose') return 'run';      // run play: the stick is live from the snap, so you have the back the instant he has the ball
     return pl.controlled() ? 'run' : 'none'; }
   if (pl.carrier && pl.carrier === pl.userD && pl.ball.state === 'held') return 'run';      // your man picked it off: run with it
+  if (pl.userD && pl.userD.bondBy && pl.ball.state !== 'air') return 'dBlk';      // a blocker is on your man: the hand fight
   return pl.ball.state === 'air' ? 'dAir' : 'd';
 }
 const ACTS = {     // [buttons, hint with a mouse + keyboard, hint on a touch screen]
@@ -1062,13 +1064,14 @@ const ACTS = {     // [buttons, hint with a mouse + keyboard, hint on a touch sc
   motion: [`<button class="a wide" style="opacity:.7">Motion…</button>`, 'Man in motion: the ball is snapped when he gets set', 'Man in motion…'],
   preO: [`<button class="a big on" data-a="snap">SNAP</button><button class="a on" data-a="audible">Audible</button><button class="a on" data-a="motion">Motion</button>`, 'Click the field (or Space) to snap · pass plays: click a tag for a hot route', 'Tap to snap · tap a tag: hot route'],
   preD: [`<button class="a on" data-a="switch">Switch</button><button class="a on" data-a="dcall">Calls</button>`, 'E switch player · WASD move after the snap', 'Switch picks your defender'],
-  qb: [`<button class="a wide on" data-a="away">Throw away</button>`, 'Drag back to aim, let go to throw · drag forward to run · WASD moves in the pocket', 'Drag back to throw · drag forward to run · stick moves the QB'],
-  run: [`<button class="a on" data-a="juke">Juke<span class="key">J</span></button><button class="a on" data-a="spin">Spin<span class="key">K</span></button><button class="a on" data-a="stiff">Stiff arm<span class="key">L</span></button><button class="a hot on" data-a="truck">Truck<span class="key">I</span></button>`, 'WASD or drag to run · let go and he keeps running', ''],
-  d: [`<button class="a on" data-a="switch">Switch<span class="key">E</span></button><button class="a big on" data-a="tackle">TACKLE<span class="key">Space</span></button>`, 'WASD or drag to take over · let go and he plays on his own', ''],
+  qb: [`<button class="a wide on" data-a="away">Throw away</button>`, 'Drag back to aim, let go to throw: flick it = bullet, hold still (or Shift) = lob · drag forward to run · WASD moves in the pocket', 'Drag back to throw: flick = bullet, hold still = lob · drag forward to run · stick moves the QB'],
+  run: [`<button class="a on" data-a="juke">Juke<span class="key">J</span></button><button class="a on" data-a="spin">Spin<span class="key">K</span></button><button class="a on" data-a="stiff">Stiff arm<span class="key">L</span></button><button class="a hot on" data-a="truck">Truck<span class="key">I</span></button>`, 'WASD or drag to run · Shift sprints (burns his wind) · let go and he keeps running', 'Drag far out to sprint'],
+  d: [`<button class="a on" data-a="dive">Dive<span class="key">X</span></button><button class="a on" data-a="hit">Hit<span class="key">R</span></button><button class="a big on" data-a="tackle">TACKLE<span class="key">Space</span></button><button class="a on" data-a="switch">Switch<span class="key">E</span></button>`, 'WASD or drag · Shift sprints · Space wraps up (sure) · R big hit (jars the ball, misses more) · X dive', 'Tackle wraps up · Hit jars the ball loose, misses more · drag far out to sprint'],
+  dBlk: [`<button class="a on" data-a="swim">Swim<span class="key">J</span></button><button class="a on" data-a="rip">Rip<span class="key">K</span></button><button class="a on" data-a="bull">Bull<span class="key">L</span></button><button class="a on" data-a="switch">Switch<span class="key">E</span></button>`, 'Blocked: Swim / Rip / Bull (J K L) just as his hands come out: the lit move is the one that works', 'Blocked: hit the lit move as his hands come out'],
   retAir: [`<button class="a big on" data-a="fair">FAIR CATCH<span class="key">F</span></button>`, 'F (or the button) for a fair catch · or field it and run', 'Fair catch, or field it and run'],
   dAir: [`<button class="a on" data-a="switch">Switch<span class="key">E</span></button><button class="a big on" data-a="swat">SWAT<span class="key">F</span></button>`, 'Swat or jump the route', ''],
 };
-const MOVE_CTX = { qb: 1, run: 1, d: 1, dAir: 1 };
+const MOVE_CTX = { qb: 1, run: 1, d: 1, dAir: 1, dBlk: 1 };
 function actsFor(k) { if (k === actKey) return; actKey = k; const a = ACTS[k] || ACTS.none; el.acts.innerHTML = a[0]; el.hint.textContent = matchMedia('(pointer: fine)').matches ? a[1] : G && G.phone ? a[2].replace(/ · (the )?stick [^·]*/g, '') : a[2];
   el.touch.classList.toggle('on', k !== 'none' && k !== 'motion'); const js = !!MOVE_CTX[k] && !(G && G.phone); el.joy.classList.toggle('show', js); el.joy.classList.toggle('on', js);
   if (k === 'none') { stickUp({ pointerId: stick.id }); joyUp({ pointerId: joy.id }); slingEnd(false); }
@@ -1081,7 +1084,8 @@ function doAct(a) {
   else if (a === 'switch') { if (G.stage === 'pre') { const ds = pl.D.slice().sort((a, b) => Math.hypot(a.p.x - pl.ballX, a.p.z - pl.losZ) - Math.hypot(b.p.x - pl.ballX, b.p.z - pl.losZ)), i = ds.indexOf(pl.userD); pl.userD = ds[(i + 1) % ds.length]; /* nearest the ball first, then outward */ G.userSlot = pl.userD.slot; } else { pl.switchDefender(); if (pl.userD) G.userSlot = pl.userD.slot; } }
   else if (a === 'away') { slingEnd(false); pl.throwAwayUser(); }
   else if (a === 'hard') hardCount(pl);
-  else if (a === 'tackle') inp.tackle = true;
+  else if (a === 'tackle' || a === 'hit' || a === 'dive') { inp.tackle = a === 'tackle' ? 'wrap' : a; inp.tackleAt = null; }
+  else if (a === 'swim' || a === 'rip' || a === 'bull') inp.shed = a;
   else if (a === 'swat') inp.swat = true;
   else if (a === 'fair' && pl.fairCatchCall) pl.fairCatchCall();
   else if (['juke', 'spin', 'stiff', 'truck'].includes(a)) { inp[a] = true; pl.userTouched = true; }
@@ -1106,7 +1110,9 @@ function onKey(e) {
   keys.add(c); if (e.repeat) return;
   const k = ctxKey(), pl = G.play;
   if (c === 'Space') { if (k === 'preO') doAct('snap'); else if (k === 'd' || k === 'dAir') doAct(k === 'dAir' ? 'swat' : 'tackle'); }
-  if ((c === 'KeyE' || c === 'Tab') && (k === 'd' || k === 'dAir' || k === 'preD')) doAct('switch');
+  if ((c === 'KeyE' || c === 'Tab') && (k === 'd' || k === 'dAir' || k === 'preD' || k === 'dBlk')) doAct('switch');
+  if (k === 'd') { if (c === 'KeyR') doAct('hit'); if (c === 'KeyX') doAct('dive'); }
+  if (k === 'dBlk') { const mv = { KeyJ: 'swim', KeyK: 'rip', KeyL: 'bull' }[c]; if (mv) doAct(mv); }
   if (c === 'KeyF' && k === 'dAir') doAct('swat');
   if (c === 'KeyF' && k === 'retAir') doAct('fair');
   if (c === 'KeyH' && k === 'preO') doAct('hard');
@@ -1145,9 +1151,11 @@ function fieldUp(e) {
   stickUp(e); joyUp(e);
 }
 // --- the sling: pull back from where you put your finger down; the throw goes the other way, longer pull = longer throw
-const sling = { id: null, sx: 0, sy: 0, dx: 0, dy: 0, mode: null, wx: 0, wz: 1, dist: 0 };
+const sling = { id: null, sx: 0, sy: 0, dx: 0, dy: 0, mode: null, wx: 0, wz: 1, dist: 0, v: 0, mt: 0, lt: 0 };
 function slingMove(e) {
-  const pl = G.play; if (!pl) return; sling.dx = PX(e) - sling.sx; sling.dy = PY(e) - sling.sy; const len = Math.hypot(sling.dx, sling.dy);
+  const pl = G.play; if (!pl) return; const now = performance.now(), nx = PX(e) - sling.sx, ny = PY(e) - sling.sy, st = Math.hypot(nx - sling.dx, ny - sling.dy), dtm = Math.max(4, now - (sling.lt || now - 16));
+  sling.v = sling.v * 0.4 + st / dtm * 0.6; sling.lt = now; if (st > 2.5 || !sling.mt) sling.mt = now;      // finger speed (px/ms) and when it last really moved
+  sling.dx = nx; sling.dy = ny; const len = Math.hypot(sling.dx, sling.dy);
   if (sling.mode === 'run') { stickTo(sling.sx, sling.sy, sling.dx, sling.dy); return; }
   if (ctxKey() !== 'qb') return;
   if (len < 12) { sling.mode = null; return; }
@@ -1158,32 +1166,35 @@ function slingMove(e) {
   // the same drag means the same distance for every QB; a weak arm just runs out of range sooner (the arc turns orange at his limit)
   Object.assign(sling, { mode: 'aim', wx, wz, dist: 3 + Math.pow(fr, 1.15) * 64 });
 }
+function slingTouch() { if (keys.has('ShiftLeft') || keys.has('ShiftRight')) return 0.85; const still = (performance.now() - (sling.mt || performance.now())) / 1000; return 0.3 + clamp((still - 0.4) * 0.8, 0, 0.55); }
 function slingSpot(pl) { const q = pl.qb; return { x: q.p.x + sling.wx * sling.dist, z: q.p.z + sling.wz * sling.dist }; }
 function slingEnd(release) {
   if (sling.id == null && !sling.mode) return; const pl = G && G.play;
-  if (release && sling.mode === 'aim' && pl && pl.canThrow()) { const L = slingSpot(pl); pl.throwSpot(L.x, L.z); }
-  if (sling.mode === 'run') { stick.x = stick.y = 0; if (stick.id == null) el.stick.classList.remove('show'); }
-  sling.id = null; sling.mode = null; if (pl) pl.aimAt = null;
+  if (release && sling.mode === 'aim' && pl && pl.canThrow()) { const L = slingSpot(pl), flick = sling.v > 0.55 && performance.now() - (sling.mt || 0) < 90; pl.throwSpot(L.x, L.z, flick ? 0.05 : slingTouch()); }
+  if (sling.mode === 'run') { stick.x = stick.y = 0; stick.spr = false; if (stick.id == null) el.stick.classList.remove('show'); }
+  sling.id = null; sling.mode = null; sling.v = 0; sling.mt = sling.lt = 0; if (pl) pl.aimAt = null;
 }
 // draw the aim every frame (the QB keeps moving, so the arc does too)
 let aimOn = false;
 function aimFrame() {
   const pl = G && G.play, on = !!(pl && sling.mode === 'aim' && ctxKey() === 'qb' && pl.canThrow());
   if (!on) { if (aimOn) { R3D.aim(null); aimOn = false; } G.aimTgt = null; return; }
-  const L = slingSpot(pl), f = pl.spotFlight(L.x, L.z), r = pl.spotTarget(f.L, f.T); pl.aimAt = f.L; G.aimTgt = r ? r.id : null; R3D.aim({ hand: f.hand, v: f.v, wa: f.wa, T: f.T, L: f.L, hit: !!r, capped: f.capped, sigma: f.sigma, max: f.max, q: pl.qb.p }); aimOn = true;
+  const L = slingSpot(pl), f = pl.spotFlight(L.x, L.z, slingTouch()), r = pl.spotTarget(f.L, f.T); pl.aimAt = f.L; G.aimTgt = r ? r.id : null; R3D.aim({ hand: f.hand, v: f.v, wa: f.wa, T: f.T, L: f.L, hit: !!r, capped: f.capped, sigma: f.sigma, max: f.max, q: pl.qb.p, touch: f.touch }); aimOn = true;
 }
 // --- floating stick (drag anywhere) and the fixed stick bottom-left
 const joy = { id: null, cx: 0, cy: 0, x: 0, y: 0 };
-function stickTo(ox, oy, dx, dy) { const m = Math.hypot(dx, dy), R0 = 56; if (m > R0) { dx *= R0 / m; dy *= R0 / m; } stick.x = dx / R0; stick.y = dy / R0; el.stick.style.left = ox + 'px'; el.stick.style.top = oy + 'px'; el.stick.classList.add('show'); el.stick.firstChild.style.transform = `translate(${dx}px,${dy}px)`; }
+function stickTo(ox, oy, dx, dy) { const m = Math.hypot(dx, dy), R0 = 56; stick.spr = m > R0 * 1.3; el.stick.classList.toggle('spr', stick.spr); if (m > R0) { dx *= R0 / m; dy *= R0 / m; } stick.x = dx / R0; stick.y = dy / R0; el.stick.style.left = ox + 'px'; el.stick.style.top = oy + 'px'; el.stick.classList.add('show'); el.stick.firstChild.style.transform = `translate(${dx}px,${dy}px)`; }
 function stickDown(e) { if (stick.id != null) return; stick.id = e.pointerId; stick.ox = PX(e); stick.oy = PY(e); stickTo(stick.ox, stick.oy, 0, 0); }
 function stickMove(e) { if (e.pointerId !== stick.id) return; stickTo(stick.ox, stick.oy, PX(e) - stick.ox, PY(e) - stick.oy); }
-function stickUp(e) { if (e && e.pointerId !== stick.id) return; stick.id = null; if (sling.mode === 'run') return; stick.x = stick.y = 0; el.stick.classList.remove('show'); }
+function stickUp(e) { if (e && e.pointerId !== stick.id) return; stick.id = null; if (sling.mode === 'run') return; stick.x = stick.y = 0; stick.spr = false; el.stick.classList.remove('show'); }
 function joyDown(e) { if (joy.id != null || !G) return; e.preventDefault(); e.stopPropagation(); joy.id = e.pointerId; joy.cx = el.joy.offsetLeft + el.joy.offsetWidth / 2; joy.cy = el.joy.offsetTop + el.joy.offsetHeight / 2; joyMove(e); if (G.play && ctxKey() !== 'qb') G.play.userTouched = true; }
-function joyMove(e) { if (e.pointerId !== joy.id) return; let dx = PX(e) - joy.cx, dy = PY(e) - joy.cy; const m = Math.hypot(dx, dy), R0 = 40; if (m > R0) { dx *= R0 / m; dy *= R0 / m; } joy.x = dx / R0; joy.y = dy / R0; el.joy.firstChild.style.transform = `translate(${dx}px,${dy}px)`; }
-function joyUp(e) { if (e && e.pointerId !== joy.id) return; joy.id = null; joy.x = joy.y = 0; if (el.joy) el.joy.firstChild.style.transform = ''; }
+function joyMove(e) { if (e.pointerId !== joy.id) return; let dx = PX(e) - joy.cx, dy = PY(e) - joy.cy; const m = Math.hypot(dx, dy), R0 = 40; joy.spr = m > R0 * 1.35; el.joy.classList.toggle('spr', joy.spr); if (m > R0) { dx *= R0 / m; dy *= R0 / m; } joy.x = dx / R0; joy.y = dy / R0; el.joy.firstChild.style.transform = `translate(${dx}px,${dy}px)`; }
+function joyUp(e) { if (e && e.pointerId !== joy.id) return; joy.id = null; joy.x = joy.y = 0; joy.spr = false; if (el.joy) el.joy.classList.remove('spr'); if (el.joy) el.joy.firstChild.style.transform = ''; }
 function applyInput(pl) {
-  if (!G.userSide || G.mode !== 'play') { pl.input.x = pl.input.z = 0; return; }
+  if (!G.userSide || G.mode !== 'play') { pl.input.x = pl.input.z = 0; pl.input.sprint = false; return; }
   let sx = stick.x, sy = stick.y; if (joy.id != null) { sx = joy.x; sy = joy.y; }
+  pl.input.sprint = !!(keys.has('ShiftLeft') || keys.has('ShiftRight') || (joy.id != null ? joy.spr : stick.spr));
+  { const u = pl.controlled && pl.controlled(), t = !!(u && u.stam != null && u.stam < 0.3); if (t !== !!G.tired) { G.tired = t; el.stick.classList.toggle('tired', t); el.joy.classList.toggle('tired', t); } }
   const kx = (keys.has('ArrowRight') || keys.has('KeyD') ? 1 : 0) - (keys.has('ArrowLeft') || keys.has('KeyA') ? 1 : 0), ky = (keys.has('ArrowDown') || keys.has('KeyS') ? 1 : 0) - (keys.has('ArrowUp') || keys.has('KeyW') ? 1 : 0);
   if (kx || ky) { const m = Math.hypot(kx, ky); sx = kx / m; sy = ky / m; }
   if (!glOk) { pl.input.x = -sx; pl.input.z = -sy; return; }
