@@ -1320,7 +1320,7 @@ class Play {
     const p = h.p, B = this.ball, A = p.A, S = p.size || 1, off = p.unit === 'O', see = this.seeBall(p, B, true), ready = cl((p.eyeT || 0) / 0.3, 0, 1), eyes = ready * (0.35 + 0.65 * see);
     const cen = cl(1 - h.dmin / h.A, 0, 1), tips = cl((h.dmin - 0.42 * S) / Math.max(0.1, h.A - 0.42 * S), 0, 1), low = Math.max(0, 0.75 * S - B.p.y), osh = see < 0.55 && !(p.layT > 0), wet = this.env.wet ? (this.env.snow ? 0.05 : 0.04) : 0;
     const skill = off ? p.hands : cl(0.35 + (A.hnd || 50) * 0.0058 + (p.tr.includes('ballhawk') ? 0.05 : 0), 0.3, 0.92);
-    let D = tips * 0.3 + (1 - eyes) * 0.3 + Math.max(0, h.vm - 22) * 0.01 + low * 0.35 + (osh ? 0.05 : 0) + wet + this.env.cold * 0.02 + (p.layT > 0 || (p.diving && p.lungeT > 0) ? 0.08 : 0) + (B.tip && B.tip.by !== p ? 0.14 : 0) + (contest || 0);     // (a tipped ball tumbles, off its line: hard to pull in)
+    let D = tips * 0.3 + (1 - eyes) * 0.3 + Math.max(0, h.vm - 22) * 0.01 + low * 0.35 + (osh ? 0.05 : 0) + wet + this.env.cold * 0.02 + (p.layT > 0 || (p.diving && p.lungeT > 0) ? 0.08 : 0) + (B.tip && B.tip.by !== p ? 0.22 : 0) + (contest || 0);     // (a tipped ball tumbles, off its line: hard to pull in)
     if (p.tr.includes('hands') && off) D -= 0.03;
     const out = { q: skill - D - 0.53, eyes, osh, low: low > 0.2, cen };
     if (PHYS.dbg) PHYS.dbg.push({ who: p === B.target0 ? 'tgt' : off ? 'O' : 'D', q: out.q, cen, eyes, vm: h.vm, osh, low: low > 0.2, contest: contest || 0 });
@@ -1350,7 +1350,7 @@ class Play {
       if (x > -0.16) { this.act(p, 'catch', { bob: true }); return this.deflect(h, 'bob', `${p.name} gets a hand on it`); } }
     this.act(p, 'swat'); this.note(p, true, 'Pass breakup');
     // where his hand meets it: a ball coming in over his fingertips is tipped up, one he gets on top of is knocked down
-    return this.deflect(h, h.ey > 0.25 * h.A && !(p.swatT > 0) ? 'up' : 'down', `${p.name} breaks it up`);
+    return this.deflect(h, h.ey > 0.45 * h.A && !(p.swatT > 0) ? 'up' : 'down', `${p.name} breaks it up`);
   }
   // two men get their hands on it together: strength in the air (hands, leap, body), position (who it reaches first, who is higher),
   // each man's own grip on it; a tie knocks it loose
@@ -1966,7 +1966,7 @@ class Play {
     const covered = !pocketQB && !(c.stiffT > 0) && blind < 0.5 && (this.wrapCount > 0 || !!this.nearestFoe(c, 1.8));                     // two hands on it when he sees it coming
     let hold = HOLD_K * (330 + 4.2 * c.A.car + 1.6 * c.A.str) * (covered ? 1.35 : 1) * (c.secureT > 0 ? 0.95 : 1) * (this.env.wet ? 0.82 : 1) * (1 - this.env.cold * 0.06);
     if (pocketQB) { hold *= c.windup > 0 ? 0.35 : blind > 0.3 ? 0.45 : 0.7;      // the ball out in one hand, away from his body
-      load += (150 + 2.2 * (d.A.pow || d.A.str)) * (0.3 + 0.7 * blind) * (0.5 + 0.5 * side) * (c.windup > 0 ? 1.3 : 1) * (d.diving ? 0.5 : 1); }     // the rusher chops at the ball
+      load += (110 + 2.0 * (d.A.pow || d.A.str)) * (0.3 + 0.7 * blind) * (0.5 + 0.5 * side) * (c.windup > 0 ? 1.3 : 1) * (d.diving ? 0.5 : 1); }     // the rusher chops at the ball
     const x = load * (1 + this.gauss() * 0.1) / hold; if (PHYS.dbgF) PHYS.dbgF.push({ x, k: pocketQB ? 'qb' : this.catcher === c ? 'rec' : 'run', J, second });
     if (x > 1) { this.fumble(n, J); return true; }
     return false;
