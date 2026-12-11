@@ -85,6 +85,10 @@ class Player {
   upright() { return this.bal === 'up' || this.bal === 'stumble'; }
 }
 
+// how much of the full-speed turning-circle limit (the sideways grip lost at speed, in locomote) a CPU defender gets: the pursuit AI
+// does not yet plan around a wide turning circle (gunners and pursuers arrive at full tilt and overrun the man), so it is held low
+// for them; ball carriers, receivers and the man you control get all of it
+const TURN_D = +(globalThis.TURN_D ?? 0.2);
 // Facing turns: at full speed a man cannot whip his body around the way he can standing; agile players lose less of it
 function slewHeading(p, target, rate, dt) {
   const d = wrapAng(target - p.heading), vm = p.vmax || 9, sp = p.vel ? Math.hypot(p.vel.x, p.vel.z) : 0, agi = p.A ? p.A.agi : 70;
@@ -115,7 +119,7 @@ function locomote(p, desired, dt, env, opts = {}) {
   // braking: how hard he can stop is in his feet (agility); a plant digs in harder
   par = par > 0 ? Math.min(par, propMax) : Math.max(par, -grip * (planting ? 0.97 : 0.72 + 0.0023 * agi));
   // turning: the sideways grip he can use shrinks with speed (a realistic turn radius at full tilt: a wide arc, or slow down and cut)
-  const spdK = 1 - cl(0.6 - (agi - 50) * 0.005, 0.3, 0.6) * vr * vr * (U ? 0.75 : 1);
+  const spdK = 1 - cl(0.6 - (agi - 50) * 0.005, 0.3, 0.6) * vr * vr * (U ? 0.75 : 1) * (p.unit === 'D' && !U ? TURN_D : 1);
   const pm = Math.hypot(px, pz), latMax = grip * p.cut * (U ? 1.3 : 1) * spdK * (planting ? 1.1 : 1), cutDemand = pm / latMax;
   if (pm > latMax) { px *= latMax / pm; pz *= latMax / pm; }
   ax = par * dx + px; az = par * dz + pz;

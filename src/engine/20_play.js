@@ -1211,8 +1211,9 @@ class Play {
     const bit = d.bite && this.t < d.bite.until ? d.bite : null;     // he bit on a juke: planted toward the fake for a beat (jukeRead)
     if (bit) { dx = lp(dx, d.vel.x + bit.dir.x * 3, bit.k * 0.8); dz = lp(dz, d.vel.z + bit.dir.z * 3, bit.k * 0.8); }
     // break down: closing on him head-on, he gathers himself (short steps, square, under control) so a cut doesn't send him flying past;
-    // the faster they are coming together the earlier he starts. A runner going away or across is not slowed for, and with help close by he doesn't wait (gang tackle).
-    if (dist < 7 && dist > 2 && iq > 0 && !this.mates(d).some(m => m !== d && m.upright() && !m.bondBy && !m.wrapped && Math.hypot(m.p.x - c.p.x, m.p.z - c.p.z) < dist + 1.5)) { const nx = toC.x / dist, nz = toC.z / dist, own = dx * nx + dz * nz, theirs = V.x * nx + V.z * nz, vOk = Math.sqrt(2 * 8 * Math.max(0, dist - 1.0)) + 3.5 + 2 * (1 - Math.min(1, iq));
+    // the faster they are coming together the earlier he starts. A runner going away or across is not slowed for; only a mate clearly closer, about to make
+    // first contact, lets him fly in (a gang tackle) — everyone arriving at once must gather, at full tilt nobody can turn with a cut.
+    if (dist < 7 && dist > 2 && iq > 0 && !this.mates(d).some(m => m !== d && m.upright() && !m.bondBy && !m.wrapped && Math.hypot(m.p.x - c.p.x, m.p.z - c.p.z) < dist - 1.2)) { const nx = toC.x / dist, nz = toC.z / dist, own = dx * nx + dz * nz, theirs = V.x * nx + V.z * nz, vOk = Math.sqrt(2 * 8 * Math.max(0, dist - 1.0)) + 3.5 + 2 * (1 - Math.min(1, iq));
       if (own > 3 && theirs < 1 && own - theirs > vOk) { const cut = Math.min(own - 3, own - theirs - vOk) * Math.min(1, iq); dx -= nx * cut; dz -= nz * cut; } }     // (he keeps coming forward, ~3 m/s at least: a tackler who stops dead gets run around)
     // don't stack on a teammate's line; slip around blockers in the way
     for (const m of this.mates(d)) { if (m === d || !m.upright()) continue; const rx = d.p.x - m.p.x, rz = d.p.z - m.p.z, rr = Math.hypot(rx, rz); if (rr < 1.4 && rr > 1e-3 && Math.hypot(m.p.x - c.p.x, m.p.z - c.p.z) < dist) { const push = (1.4 - rr) * 2.2; dx += rx / rr * push; dz += rz / rr * push; } }
