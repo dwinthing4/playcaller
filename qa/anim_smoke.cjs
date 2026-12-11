@@ -11,6 +11,8 @@ const L = LG.state(), byId = id => L.plays.find(p => p.id === id);
 const list = (T, form, side) => LG.starters(T, form, side).map(s => ({ slot: s.slot, pos: s.pos, rp: LG.player(s.pid), dx: s.dx, dy: s.dy })).filter(e => e.rp);
 const fin = v => v && isFinite(v.x) && isFinite(v.y) && isFinite(v.z);
 const ns = () => Number(process.hrtime.bigint()) / 1e6;
+let tUpd = 0; if (AN && process.env.ANIM_SPLIT) {      // ANIM_SPLIT=1: time ANIM.update on its own (the timer itself adds to "on")
+  const u0 = AN.update; AN.update = function (p, g, dt) { const t = ns(); u0(p, g, dt); tUpd += ns() - t; }; }
 let bad = 0, tOff = 0, tOn = 0, tStep = 0, nPose = 0, nStep = 0; const acts = {};
 for (let i = 0; i < N; i++) {
   const o = L.teams[(i * 7) % 32], d = L.teams[(i * 7 + 3) % 32], ctx = { side: 'O', tid: o.id, oppTid: d.id, down: 1 + i % 3, togo: 10, yl: 20 + (i * 13) % 55, q: 1, clock: 100, qlen: 120, sd: 0 };
@@ -25,7 +27,7 @@ for (let i = 0; i < N; i++) {
   let m = 0; while (pl.phase === 'live' && m < 4800) { stp(); m++; if (m % 4 === 0) pose(); }
   for (let k = 0; k < 240; k++) { stp(); if (k % 2 === 0) pose(); }
 }
-console.log(`${N} plays, ${nPose} pose calls: updatePoses off ${(tOff / nPose).toFixed(3)} ms, on ${(tOn / nPose).toFixed(3)} ms (22 players); a physics step ${(tStep / nStep).toFixed(3)} ms`);
+console.log(`${N} plays, ${nPose} pose calls: updatePoses off ${(tOff / nPose).toFixed(3)} ms, on ${(tOn / nPose).toFixed(3)} ms (22 players; ${tUpd ? `ANIM.update ${(tUpd / nPose).toFixed(3)} of it, ` : ""}+${(100 * (tOn - tOff) / tOff).toFixed(0)}%); a physics step ${(tStep / nStep).toFixed(3)} ms`);
 console.log(`headless sim cost (poses every 4 steps): ${((tStep / nStep * 4 + tOff / nPose) ).toFixed(3)} -> ${((tStep / nStep * 4 + tOn / nPose)).toFixed(3)} ms per 4 steps`);
 console.log('non-finite joints:', bad);
 console.log('clip frames:', Object.entries(acts).sort((x, y) => y[1] - x[1]).map(([k, v]) => `${k} ${v}`).join(', '));
